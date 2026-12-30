@@ -2310,12 +2310,31 @@ def parse_multipart(ctype, body):
     return form, files
 
 
+STATUS_CACHE = {}    # (id, ip) -> (waktu, hasil): dipakai bersama semua penonton Beranda
+STATUS_TTL = 4       # detik
+STATUS_LOCK = threading.Lock()
+STATUS_KEYLOCK = {}  # satu pengecekan per komputer pada satu waktu; penonton lain menunggu hasilnya
+
+
+def is_online_cached(dev):
+    key = (dev["id"], dev.get("ip"))
+    with STATUS_LOCK:
+        klock = STATUS_KEYLOCK.setdefault(key, threading.Lock())
+    with klock:
+        hit = STATUS_CACHE.get(key)
+        if hit and time.time() - hit[0] < STATUS_TTL:
+            return hit[1]
+        res = is_online(dev)
+        STATUS_CACHE[key] = (time.time(), res)
+        return res
+
+
 def all_status(devs=None):
     devs = list(CFG.get("devices", []) if devs is None else devs)
     if not devs:
         return {}
     with ThreadPoolExecutor(max_workers=min(16, len(devs))) as ex:
-        res = list(ex.map(is_online, devs))
+        res = list(ex.map(is_online_cached, devs))
     return {d["id"]: r for d, r in zip(devs, res)}
 
 
@@ -2722,13 +2741,17 @@ JS_STATUS = """
     if(c.dataset.pending)apply(c,null);
   });
   async function refresh(){
+    if(document.hidden){paused=true;return}  // tab tidak dilihat: berhenti, lanjut saat dilihat lagi
     try{
       var r=await fetch('/api/status',{cache:'no-store'});
       if(r.status===401){location='/login';return}
       var s=await r.json();
       for(var id in s){var c=document.getElementById('dev-'+id);if(c)apply(c,s[id]);}
     }catch(e){}
+    setTimeout(refresh,5000);  // berikutnya setelah yang ini selesai (tidak menumpuk bila lambat)
   }
+  var paused=false;
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&paused){paused=false;refresh()}});
   // tab kategori di Beranda
   var htabs=document.querySelectorAll('.htabs a[data-g]');
   function showTab(g){var ok=false;htabs.forEach(function(t){if(t.dataset.g===g)ok=true});if(!ok)return;
@@ -2745,7 +2768,7 @@ JS_STATUS = """
     else all.forEach(function(e){if(e.dataset.state==='on')on++});
     c.textContent=on+'/'+all.length;c.classList.toggle('on',on>0);c.title=on+' dari '+all.length+(isSrv?' aktif':' menyala')})}
   var _apply=apply;apply=function(c,s){_apply(c,s);counts()};
-  refresh();setInterval(refresh,5000);
+  refresh();
   async function vms(){
     try{
       var v=await (await fetch('/api/vmstatus',{cache:'no-store'})).json();

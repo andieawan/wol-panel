@@ -165,7 +165,7 @@ app_install() {
     git clone --quiet "$url" "$dir" || { echo "error: git clone gagal."; exit 1; }
   fi
   echo "==> Menjalankan deploy/install.sh (beberapa menit)"
-  cd "$dir"
+  cd "$dir" || { echo "error: folder $dir tidak ada."; exit 1; }
   if [ "$1" = backup ]; then
     LOKASI="Utama (Proxmox)" bash deploy/install.sh </dev/null || exit 1
   else
@@ -215,7 +215,7 @@ app_health() {  # keluaran health_*=… ; health_ok=1 bila semua layanan aktif d
   local ok=1 svc=() u st url host code=""
   for u in nginx apache2 mariadb mysql wol-panel $(systemctl list-unit-files --type=service --no-legend 'php*-fpm.service' 2>/dev/null | awk '{print $1}'); do
     u="${u%.service}"
-    systemctl list-unit-files --no-legend "$u.service" 2>/dev/null | grep -q enabled || continue
+    grep -q enabled <<<"$(systemctl list-unit-files --no-legend "$u.service" 2>/dev/null)" || continue
     st="$(systemctl is-active "$u" 2>/dev/null)"; svc+=("$u:$st")
     [ "$st" = active ] || ok=0
   done
