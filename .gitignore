@@ -9,3 +9,5 @@ vm.json.tmp
 vmlogs/
 wol.log
 wallpapers/
+metrics.json
+metrics.json.tmp

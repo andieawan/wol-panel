@@ -1200,7 +1200,7 @@ def vm_agent_check(vm):
             "Klik Perbarui wol-update di kartu ini." if ver >= VM_SELF_UPDATE_MIN else "Versi ini belum bisa memperbarui dirinya: Lainnya → Pasang ulang sekali.")
     else:
         add("ok", f"Agen wol-update v{ver or '?'} terpasang", f"Masuk dengan kunci update sebagai {vm.get('user', 'root')}.")
-    fitur = [n for n, v in (("cek aplikasi", HEALTH_MIN_VERSION), ("pasang aplikasi", INSTALL_MIN_VERSION), ("log", LOG_MIN_VERSION)) if ver < v]
+    fitur = [n for n, v in (("cek aplikasi", HEALTH_MIN_VERSION), ("pasang aplikasi", INSTALL_MIN_VERSION), ("log", LOG_MIN_VERSION), ("kinerja server", METRICS_MIN_VERSION)) if ver < v]
     if fitur:
         add("warn", "Sebagian fitur panel belum didukung agen", "Belum bisa: " + ", ".join(fitur) + ". Perbarui wol-update.")
     # 3. folder aplikasi
@@ -1562,6 +1562,10 @@ def monitor_vms():
                     msg = f"🔴 {vm['name']} ({vm['host']}) tidak terjangkau sejak ±3 menit (SSH port {int(vm.get('port', 22))})."
         if msg:
             notify("down", msg)
+    try:
+        collect_metrics(vms, up)
+    except Exception as e:
+        print("kinerja server:", e, file=sys.stderr)
     every = int(CFG.get("health_minutes", 5)) * 60
     for vm in vms:
         st = VMSTATE.get(vm["id"]) or {}
@@ -1577,6 +1581,78 @@ def monitor_vms():
             print("cek aplikasi", vm["id"], e, file=sys.stderr)
     if bm_ready() and time.time() - BM_STATE.get("time", 0) >= BM_REFRESH:
         bm_refresh()
+
+
+# ------------------------------------------------------- kinerja server (CPU, RAM, disk, jaringan)
+METRICS_MIN_VERSION = 11      # wol-update mulai versi ini punya perintah "metrics"
+METRICS_PATH = os.environ.get("WOL_METRICS", os.path.join(BASE, "metrics.json"))
+METRICS_HIST_EVERY = 300      # satu titik grafik tiap 5 menit
+METRICS_HIST_MAX = 288        # 24 jam
+METRICS = {}                  # id VM -> {"last": {...}, "hist": [[waktu, cpu, ram%, disk%], ...]}
+METRICS_LOCK = threading.Lock()
+
+
+def load_metrics():
+    global METRICS
+    try:
+        with open(METRICS_PATH, encoding="utf-8") as f:
+            METRICS = json.load(f)
+    except (FileNotFoundError, ValueError):
+        METRICS = {}
+
+
+def save_metrics():
+    tmp = METRICS_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(METRICS, f)
+    os.replace(tmp, METRICS_PATH)
+
+
+def pct(used, total):
+    try:
+        return round(100 * float(used) / float(total), 1) if float(total) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def vm_metrics(vm):
+    """Ambil kinerja VM lewat 'wol-update metrics' dan simpan ke METRICS."""
+    try:
+        r = subprocess.run(ssh_cmd(vm, "metrics"), capture_output=True, text=True, timeout=25)
+    except subprocess.TimeoutExpired:
+        return None
+    d = parse_kv(r.stdout)
+    if r.returncode != 0 or "mem_total" not in d:
+        return None
+    now = int(time.time())
+    num = lambda k: int(d[k]) if str(d.get(k, "")).isdigit() else None
+    last = {"time": now, "cpu": num("cpu"), "cores": num("cores") or 1, "load": (d.get("load") or "").split()[:3],
+            "mem_total": num("mem_total"), "mem_used": num("mem_used"), "swap_total": num("swap_total"), "swap_used": num("swap_used"),
+            "disk_total": num("disk_total"), "disk_used": num("disk_used"), "uptime": num("uptime"),
+            "net_if": d.get("net_if", ""), "net_rx": num("net_rx"), "net_tx": num("net_tx")}
+    with METRICS_LOCK:
+        m = METRICS.setdefault(vm["id"], {"hist": []})
+        prev = m.get("last") or {}
+        dt = now - prev.get("time", 0)
+        if prev.get("net_if") == last["net_if"] and 0 < dt < 600 and last["net_rx"] is not None and prev.get("net_rx") is not None \
+                and last["net_rx"] >= prev["net_rx"] and last["net_tx"] >= prev["net_tx"]:
+            last["rx_rate"] = (last["net_rx"] - prev["net_rx"]) / dt
+            last["tx_rate"] = (last["net_tx"] - prev["net_tx"]) / dt
+        m["last"] = last
+        hist = m.setdefault("hist", [])
+        if not hist or now - hist[-1][0] >= METRICS_HIST_EVERY:
+            hist.append([now, last["cpu"], pct(last["mem_used"], last["mem_total"]), pct(last["disk_used"], last["disk_total"])])
+            del hist[:-METRICS_HIST_MAX]
+            save_metrics()
+    return last
+
+
+def collect_metrics(vms, up):
+    todo = [v for v in vms if up.get(v["id"])
+            and int(((VMSTATE.get(v["id"]) or {}).get("data") or {}).get("version") or 0) >= METRICS_MIN_VERSION]
+    if todo:
+        with ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
+            list(ex.map(vm_metrics, todo))
 
 
 def monitor_loop():
@@ -2515,6 +2591,14 @@ a.tag{text-decoration:none}
 pre.log{background:#0d1117;color:#d1d9e0;font:12px/1.5 ui-monospace,Consolas,monospace;padding:12px;border-radius:9px;
 max-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
 .joblog{margin:0}
+.perf{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px}.perf.stale{opacity:.6}
+.meters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+@media (max-width:640px){.meters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.meter .mtop{display:flex;justify-content:space-between;font-size:13px}.meter .bar{height:6px;border-radius:3px;background:var(--off-soft);overflow:hidden;margin:4px 0 3px}
+.meter .bar i{display:block;height:100%;background:var(--ok);border-radius:3px}.meter.warn .bar i{background:var(--warn)}.meter.bad .bar i{background:var(--err)}
+.meter.bad b{color:var(--err)}.meter .small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sparkbox .sparks{position:relative;height:40px;border-bottom:1px solid var(--line)}.sparkbox .spark{position:absolute;inset:0;width:100%;height:38px}
+.sparkleg{display:flex;gap:12px;margin-top:4px}.sparkleg i{display:inline-block;width:8px;height:3px;border-radius:2px;margin-right:4px;vertical-align:middle}
 details.menu{position:relative}details.menu summary{list-style:none}details.menu summary::-webkit-details-marker{display:none}
 .menu-pop{position:absolute;right:0;top:calc(100% + 4px);z-index:5;min-width:190px;background:var(--card);border:1px solid var(--line);
 border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);padding:6px;display:grid;gap:2px}
@@ -3927,6 +4011,89 @@ def fmt_uptime(sec):
     return f"menyala {d} hari {h} jam" if d else f"menyala {h} jam {s % 3600 // 60} menit"
 
 
+def fmt_bytes(n, rate=False):
+    if n is None:
+        return "?"
+    n = float(n)
+    for u in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or u == "TB":
+            txt = f"{n:.0f} {u}" if u in ("B", "KB") else f"{n:.1f} {u}".replace(".0 ", " ")
+            return txt + ("/s" if rate else "")
+        n /= 1024
+
+
+def spark(points, color, label):
+    """Garis kecil 24 jam (nilai 0–100). Celah data (VM mati) memutus garis."""
+    pts = [(t, v) for t, v in points if v is not None]
+    if len(pts) < 2:
+        return ""
+    t1 = pts[-1][0]
+    t0 = t1 - METRICS_HIST_EVERY * (METRICS_HIST_MAX - 1)
+    segs, cur, last_t = [], [], None
+    for t, v in pts:
+        if t < t0:
+            continue
+        if last_t and t - last_t > METRICS_HIST_EVERY * 3:
+            segs.append(cur); cur = []
+        x = 300 * (t - t0) / (t1 - t0)
+        cur.append(f"{x:.1f},{36 - 34 * min(100, max(0, v)) / 100:.1f}")
+        last_t = t
+    segs.append(cur)
+    lines = "".join(f'<polyline points="{" ".join(c)}" fill="none" stroke="{color}" stroke-width="1.6" '
+                    f'stroke-linejoin="round" vector-effect="non-scaling-stroke"/>' for c in segs if len(c) > 1)
+    return f'<svg class="spark" viewBox="0 0 300 38" preserveAspectRatio="none" role="img" aria-label="{E(label)}">{lines}</svg>'
+
+
+def metrics_html(vm):
+    """Blok kinerja server di kartu VM: CPU, RAM, disk, beban, jaringan + grafik 24 jam."""
+    vid = vm["id"]
+    ver = int(((VMSTATE.get(vid) or {}).get("data") or {}).get("version") or 0)
+    with METRICS_LOCK:
+        m = json.loads(json.dumps(METRICS.get(vid) or {}))
+    last = m.get("last")
+    if not last:
+        if ver and ver < METRICS_MIN_VERSION:
+            body = f'<p class="mut small" style="margin:0">Kinerja server butuh wol-update versi {METRICS_MIN_VERSION} — klik <b>Perbarui wol-update</b>.</p>'
+        elif not ver:
+            body = '<p class="mut small" style="margin:0">Klik <b>Cek</b> pada VM ini agar panel tahu versi wol-update-nya.</p>'
+        else:
+            body = '<p class="mut small" style="margin:0">Data kinerja muncul ±1 menit setelah VM terjangkau.</p>'
+        return f'<div class="perf" id="perf-{E(vid)}">{body}</div>'
+    stale = time.time() - last["time"] > 180
+    def meter(name, val, sub):
+        cls = "bad" if val is not None and val >= 90 else "warn" if val is not None and val >= 75 else ""
+        w = 0 if val is None else min(100, val)
+        return (f'<div class="meter {cls}"><div class="mtop"><span>{name}</span><b>{"?" if val is None else f"{val:.0f}%"}</b></div>'
+                f'<div class="bar"><i style="width:{w:.0f}%"></i></div><div class="mut small">{sub}</div></div>')
+    cores = last.get("cores") or 1
+    load = last.get("load") or []
+    try:
+        load_pct = round(100 * float(load[0]) / cores)
+    except (IndexError, ValueError):
+        load_pct = None
+    mem = pct(last.get("mem_used"), last.get("mem_total"))
+    disk = pct(last.get("disk_used"), last.get("disk_total"))
+    swap = (f" · swap {fmt_bytes(last['swap_used'])}" if last.get("swap_total") and last.get("swap_used") else "")
+    meters = (meter("CPU", last.get("cpu"), f"{cores} core")
+              + meter("RAM", mem, f"{fmt_bytes(last.get('mem_used'))} / {fmt_bytes(last.get('mem_total'))}{swap}")
+              + meter("Disk /", disk, f"{fmt_bytes(last.get('disk_used'))} / {fmt_bytes(last.get('disk_total'))}")
+              + meter("Beban", load_pct, "load " + " · ".join(load) if load else "load ?"))
+    net = ""
+    if last.get("rx_rate") is not None:
+        net = f'Jaringan {E(last.get("net_if", ""))}: ↓ {fmt_bytes(last["rx_rate"], True)} · ↑ {fmt_bytes(last["tx_rate"], True)}'
+    hist = m.get("hist") or []
+    graph = ""
+    if len(hist) >= 2:
+        graph = (f'<div class="sparkbox" title="24 jam terakhir, satu titik tiap 5 menit">'
+                 f'<div class="sparks">{spark([(h[0], h[1]) for h in hist], "var(--acc)", "Grafik CPU 24 jam")}'
+                 f'{spark([(h[0], h[2]) for h in hist], "var(--warn)", "Grafik RAM 24 jam")}</div>'
+                 f'<div class="mut small sparkleg"><span><i style="background:var(--acc)"></i>CPU</span>'
+                 f'<span><i style="background:var(--warn)"></i>RAM</span><span>{"24 jam" if len(hist) >= METRICS_HIST_MAX else f"{len(hist) * 5} menit"} terakhir</span></div></div>')
+    when = ("data lama — VM tidak terjangkau sejak " + fmt_age(last["time"])) if stale else "diperbarui " + fmt_age(last["time"])
+    return (f'<div class="perf{" stale" if stale else ""}" id="perf-{E(vid)}"><div class="meters">{meters}</div>{graph}'
+            f'<div class="mut small">{net}{" · " if net else ""}{E(when)}</div></div>')
+
+
 SEC_TAG = ' <span class="tag bad">keamanan</span>'
 
 
@@ -4130,6 +4297,7 @@ dan bisa diubah di <span class="mono">/etc/wol-update.conf</span>.</p>
 <div class="dev-head"><div><h2>{E(vm['name'])}</h2><div class="meta">{' · '.join(meta)}</div>{app_line}
 <div class="mut small">Dicek {E(fmt_age(st.get('checked')))}</div></div></div>
 <div class="acts">{''.join(tags) or '<span class="tag">Belum dicek</span>'}</div>
+{metrics_html(vm)}
 {install_box_pre}{jobline}{logbox}{install_box}{detail}{agent_report_html(vm["id"])}
 <div class="dev-acts">{''.join(btns)}</div></article>""")
 
@@ -4180,6 +4348,10 @@ if(document.querySelector('.vm .pill.wait'))setTimeout(function(){if(!document.q
 document.addEventListener('click',function(e){document.querySelectorAll('details.menu[open]').forEach(function(m){if(!m.contains(e.target))m.open=false})});
 document.querySelectorAll('[data-log]').forEach(function(a){a.onclick=function(e){e.preventDefault();
  var b=document.getElementById('job-'+a.dataset.log);b.hidden=!b.hidden;if(!b.hidden)poll(b)}});
+// kinerja server: perbarui tiap 30 detik selama halaman dilihat
+setInterval(function(){if(document.hidden||!document.querySelector('.perf'))return;
+ fetch('/api/vmmetrics',{cache:'no-store'}).then(function(r){return r.json()}).then(function(m){
+  for(var id in m){var e=document.getElementById('perf-'+id);if(e)e.outerHTML=m[id]}}).catch(function(){})},30000);
 })();"""
     body = install_card + head + check_all_banner() + "".join(cards) + add + f'<div class="card">{interval}</div>'
     return shell(user, csrf, "/servers", body, q, js)
@@ -4484,6 +4656,10 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/api/status":
             st = all_status(user_devices(user))
             return self._send(200, json.dumps(st), "application/json")
+        if url.path == "/api/vmmetrics":  # isi blok kinerja server, diperbarui halaman Server tiap 30 detik
+            if not is_admin(user):
+                return self._send(403, "{}", "application/json")
+            return self._send(200, json.dumps({v["id"]: metrics_html(v) for v in CFG.get("vms", [])}), "application/json")
         if url.path == "/api/vmstatus":  # dicek terpisah agar status server tidak menunggu cek komputer
             return self._send(200, json.dumps(vm_online_all() if is_admin(user) else {}), "application/json")
         if url.path == "/account":
@@ -5616,6 +5792,7 @@ def main():
         except Exception as e:
             print("aturan:", e, file=sys.stderr)
         load_vmstate()
+        load_metrics()
         threading.Thread(target=term_reaper, daemon=True).start()
         threading.Thread(target=scanner_loop, daemon=True).start()
         threading.Thread(target=monitor_loop, daemon=True).start()

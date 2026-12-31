@@ -14,7 +14,7 @@
 #   logs JENIS [BARIS]  baca saja bagian akhir log (daftar tetap di log_file); logs list = log yang tersedia
 #
 # Folder aplikasi diatur di /etc/wol-update.conf (APP_DIR=/var/www/...).
-WOL_UPDATE_VERSION=10
+WOL_UPDATE_VERSION=11
 set -uo pipefail
 export LC_ALL=C DEBIAN_FRONTEND=noninteractive PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -236,9 +236,30 @@ app_health() {  # keluaran health_*=… ; health_ok=1 bila semua layanan aktif d
   echo "health_ok=$ok"
 }
 
+metrics() {  # kinerja server (hanya baca): CPU, RAM, disk, beban, jaringan
+  local a b idle1 tot1 idle2 tot2 ifc
+  read -r _ a < /proc/stat; set -- $a; idle1=$(( $4 + ${5:-0} )); tot1=0; for v in "$@"; do tot1=$((tot1 + v)); done
+  sleep 1
+  read -r _ b < /proc/stat; set -- $b; idle2=$(( $4 + ${5:-0} )); tot2=0; for v in "$@"; do tot2=$((tot2 + v)); done
+  [ $((tot2 - tot1)) -gt 0 ] && echo "cpu=$(( 100 * ( (tot2 - tot1) - (idle2 - idle1) ) / (tot2 - tot1) ))"
+  echo "cores=$(nproc 2>/dev/null || echo 1)"
+  read -r l1 l5 l15 _ < /proc/loadavg; echo "load=$l1 $l5 $l15"
+  awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2}
+       END{print "mem_total="t*1024; print "mem_used="(t-a)*1024; print "swap_total="st*1024; print "swap_used="(st-sf)*1024}' /proc/meminfo
+  df -P -B1 / 2>/dev/null | awk 'NR==2{print "disk_total="$2; print "disk_used="$3}'
+  echo "uptime=$(cut -d. -f1 /proc/uptime)"
+  ifc="$(awk '$2=="00000000"{print $1; exit}' /proc/net/route 2>/dev/null)"
+  if [ -n "$ifc" ] && [ -r "/sys/class/net/$ifc/statistics/rx_bytes" ]; then
+    echo "net_if=$ifc"; echo "net_rx=$(cat "/sys/class/net/$ifc/statistics/rx_bytes")"; echo "net_tx=$(cat "/sys/class/net/$ifc/statistics/tx_bytes")"
+  fi
+  echo "time=$(date +%s)"
+}
+
 case "$CMD" in
   status)
     os_info; fresh_info; app_info ;;
+  metrics)
+    echo "version=$WOL_UPDATE_VERSION"; metrics ;;
   health)
     echo "version=$WOL_UPDATE_VERSION"; app_health ;;
   check)

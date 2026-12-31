@@ -398,6 +398,14 @@ hanya ringkasan, bukan isi backup.
 Tombol **Kirim notifikasi tes** memastikan sambungannya. Di Backup Master isi `BM_TELEGRAM_TOKEN`, `BM_TELEGRAM_CHAT`,
 `BM_API_KUNCI`, dan `BM_API_IP` (IP panel).
 
+### Kinerja server (menu Server)
+
+Kartu tiap VM menampilkan **CPU, RAM, disk /, beban (load) dan kecepatan jaringan**, diperbarui tiap menit oleh
+pemantau panel (halaman Server menyegarkan angkanya tiap 30 detik selama dilihat), plus **grafik CPU & RAM 24 jam**
+(satu titik tiap 5 menit, disimpan di `metrics.json`). Batang berwarna kuning mulai 75% dan merah mulai 90%.
+Datanya dari perintah `wol-update metrics` (hanya membaca `/proc` dan `df`), jadi VM perlu **wol-update versi 11** —
+klik **Perbarui wol-update** di kartu VM. Di container LXC Proxmox angkanya mengikuti batas container (lxcfs).
+
 ### Log server (menu Log)
 
 Menu **Log** (admin) menampilkan bagian akhir log tiap VM tanpa membuka Terminal: pilih server, jenis log, dan jumlah baris
