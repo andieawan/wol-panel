@@ -4060,15 +4060,15 @@ def metrics_html(vm):
             body = '<p class="mut small" style="margin:0">Data kinerja muncul ±1 menit setelah VM terjangkau.</p>'
         return f'<div class="perf" id="perf-{E(vid)}">{body}</div>'
     stale = time.time() - last["time"] > 180
-    def meter(name, val, sub):
-        cls = "bad" if val is not None and val >= 90 else "warn" if val is not None and val >= 75 else ""
+    def meter(name, val, sub, warn=75, bad=90):
+        cls = "bad" if val is not None and val >= bad else "warn" if val is not None and val >= warn else ""
         w = 0 if val is None else min(100, val)
         return (f'<div class="meter {cls}"><div class="mtop"><span>{name}</span><b>{"?" if val is None else f"{val:.0f}%"}</b></div>'
                 f'<div class="bar"><i style="width:{w:.0f}%"></i></div><div class="mut small">{sub}</div></div>')
     cores = last.get("cores") or 1
     load = last.get("load") or []
-    try:
-        load_pct = round(100 * float(load[0]) / cores)
+    try:  # rata-rata 5 menit: tidak ikut melonjak karena kesibukan sesaat (mis. sesudah update)
+        load_pct = round(100 * float(load[1]) / cores)
     except (IndexError, ValueError):
         load_pct = None
     mem = pct(last.get("mem_used"), last.get("mem_total"))
@@ -4077,7 +4077,7 @@ def metrics_html(vm):
     meters = (meter("CPU", last.get("cpu"), f"{cores} core")
               + meter("RAM", mem, f"{fmt_bytes(last.get('mem_used'))} / {fmt_bytes(last.get('mem_total'))}{swap}")
               + meter("Disk /", disk, f"{fmt_bytes(last.get('disk_used'))} / {fmt_bytes(last.get('disk_total'))}")
-              + meter("Beban", load_pct, "load " + " · ".join(load) if load else "load ?"))
+              + meter("Beban 5 mnt", load_pct, "load " + " · ".join(load) if load else "load ?", 100, 200))
     net = ""
     if last.get("rx_rate") is not None:
         net = f'Jaringan {E(last.get("net_if", ""))}: ↓ {fmt_bytes(last["rx_rate"], True)} · ↑ {fmt_bytes(last["tx_rate"], True)}'

@@ -402,7 +402,7 @@ Tombol **Kirim notifikasi tes** memastikan sambungannya. Di Backup Master isi `B
 
 Kartu tiap VM menampilkan **CPU, RAM, disk /, beban (load) dan kecepatan jaringan**, diperbarui tiap menit oleh
 pemantau panel (halaman Server menyegarkan angkanya tiap 30 detik selama dilihat), plus **grafik CPU & RAM 24 jam**
-(satu titik tiap 5 menit, disimpan di `metrics.json`). Batang berwarna kuning mulai 75% dan merah mulai 90%.
+(satu titik tiap 5 menit, disimpan di `metrics.json`). Batang berwarna kuning mulai 75% dan merah mulai 90%; meter Beban memakai rata-rata 5 menit dibanding jumlah core (kuning mulai 100% = semua core sibuk, merah mulai 200% = antrean dua kali kapasitas).
 Datanya dari perintah `wol-update metrics` (hanya membaca `/proc` dan `df`), jadi VM perlu **wol-update versi 11** —
 klik **Perbarui wol-update** di kartu VM. Di container LXC Proxmox angkanya mengikuti batas container (lxcfs).
 
