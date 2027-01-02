@@ -28,7 +28,7 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 10
+$AgentVersion = 11
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
 $script:By = ''
@@ -122,15 +122,20 @@ function Read-UninstallKey([string]$path, [string]$idPrefix, [string]$scope, $li
 # Aplikasi yang hanya punya pintasan di Start menu (portable / tidak terdaftar di daftar Uninstall Windows)
 $script:KnownDirs = New-Object System.Collections.Generic.List[string]
 
-function Add-KnownDir([string]$p) {
-    if (-not $p) { return }
+function Resolve-AppDir([string]$p) {
+    if (-not $p) { return $null }
     $p = $p.Trim()
     if ($p -match '^"([^"]+)"') { $p = $Matches[1] }
     $p = (($p.Trim('"') -replace ',\s*-?\d+$', '') -replace '\s+/.*$', '').TrimEnd('\')
     if ($p -match '(?i)\.(exe|ico|dll)$' -and $p.Contains('\')) { $p = $p.Substring(0, $p.LastIndexOf('\')) }
     if ($p -match '(?i)\\(_?uninst(all)?(er)?)$') { $p = $p.Substring(0, $p.LastIndexOf('\')) }   # uninstaller di subfolder: pakai folder aplikasinya
-    if (-not $p -or ($p.Split('\') | Where-Object { $_ }).Count -lt 3) { return }   # jangan pakai folder terlalu umum (mis. C:\Program Files)
-    $script:KnownDirs.Add($p.ToLower() + '\')
+    if (-not $p -or ($p.Split('\') | Where-Object { $_ }).Count -lt 3) { return $null }   # jangan pakai folder terlalu umum (mis. C:\Program Files)
+    return $p
+}
+
+function Add-KnownDir([string]$p) {
+    $p = Resolve-AppDir $p
+    if ($p) { $script:KnownDirs.Add($p.ToLower() + '\') }
 }
 
 function Test-StartMenuLink([string]$lnk) {
@@ -207,6 +212,115 @@ function Get-Apps {
         }
     } catch {}
     return $list
+}
+
+# ---------------------------------------------------------------- blokir aplikasi (tidak bisa dijalankan)
+# Lewat Image File Execution Options dengan filter path lengkap (UseFilter + FilterFullPath): hanya .exe di folder
+# aplikasi itu yang ditolak; .exe lain dengan nama sama tetap jalan. Uninstaller tetap boleh jalan.
+$IfeoRoots = @('HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options',
+               'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Image File Execution Options')
+$BlockDir  = Join-Path $env:ProgramData 'WOLPanelBlock'
+$BlockVbs  = Join-Path $BlockDir 'blokir.vbs'
+
+function Get-AppDir([string]$id) {
+    if ($id -like 'LNK|*') {
+        $lnk = $id.Substring(4)
+        if (-not (Test-StartMenuLink $lnk) -or -not (Test-Path -LiteralPath $lnk)) { return $null }
+        $t = [string](New-Object -ComObject WScript.Shell).CreateShortcut($lnk).TargetPath
+        if (-not $t) { return $null }
+        $prof = Get-Profiles | Where-Object { $t -like "$($_.LocalPath)\*" } | Select-Object -First 1
+        if ($prof) { $r = Get-UserAppRoot $t $prof.LocalPath; if ($r) { return $r } }
+        return Resolve-AppDir $t
+    }
+    $prefix, $keyName = $id -split '\|', 2
+    if (-not $keyName -or $keyName -match '[\\/]') { return $null }
+    $hive = $null
+    switch -regex ($prefix) {
+        '^M64$' { $base = "HKLM:\$UninstallKey" }
+        '^M32$' { $base = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall' }
+        '^(U|U32):(S-1-(?:5-21|12-1)-[\d-]+)$' {
+            $kind = $Matches[1]; $sid = $Matches[2]
+            $p = Get-Profiles | Where-Object { $_.SID -eq $sid } | Select-Object -First 1
+            if (-not $p) { return $null }
+            $hive = Open-UserHive $p
+            if (-not $hive) { return $null }
+            $base = if ($kind -eq 'U') { "$($hive.Root)\$UninstallKey" } else { "$($hive.Root)\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall" }
+        }
+        default { return $null }
+    }
+    try {
+        $v = Get-ItemProperty -Path "$base\$keyName" -ErrorAction SilentlyContinue
+        if (-not $v) { return $null }
+        foreach ($c in @([string]$v.InstallLocation, [string]$v.DisplayIcon, [string]$v.UninstallString)) {
+            $d = Resolve-AppDir $c
+            if ($d -and (Test-Path -LiteralPath $d -PathType Container)) { return $d }
+        }
+        return $null
+    } finally { Close-UserHive $hive }
+}
+
+function Test-BlockableDir([string]$d) {
+    if (-not $d) { return $false }
+    $l = $d.ToLower().TrimEnd('\') + '\'
+    foreach ($bad in @($env:SystemRoot, "$env:ProgramData\Package Cache", "$env:ProgramData\WOLPanelAgent", $BlockDir)) {
+        if ($l.StartsWith($bad.ToLower().TrimEnd('\') + '\')) { return $false }
+    }
+    return $true
+}
+
+function Sync-Blocks($ids) {
+    if (-not (Test-Path -LiteralPath $BlockDir)) { New-Item -ItemType Directory -Path $BlockDir -Force | Out-Null }
+    Set-Content -LiteralPath $BlockVbs -Encoding Unicode -Value @(
+        'MsgBox "Aplikasi ini diblokir oleh admin lab (WOL Panel)." & vbCrLf & vbCrLf & WScript.Arguments(0), 48, "Aplikasi diblokir"')
+    $dbg = "`"$env:SystemRoot\System32\wscript.exe`" `"$BlockVbs`""
+    $want = @{}; $res = @{}
+    foreach ($id in @($ids)) {
+        $id = [string]$id; $res[$id] = 0
+        $d = Get-AppDir $id
+        if (-not (Test-BlockableDir $d)) { continue }
+        $files = @(Get-ChildItem -LiteralPath $d -Filter *.exe -File -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch '(?i)^(_?unins|uninstall)' } | Select-Object -First 300)
+        foreach ($f in $files) {
+            $key = 'WOLPanel-' + (Get-Sha256 $f.FullName.ToLower()).Substring(0, 12)
+            $want[$key] = @{ exe = $f.Name.ToLower(); path = $f.FullName }
+        }
+        $res[$id] = $files.Count
+        Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path -like "$d\*" -and $_.Name -notmatch '(?i)^(_?unins|uninstall)' } |
+            ForEach-Object { try { $_.Kill() } catch {} }
+    }
+    foreach ($root in $IfeoRoots) {
+        if (-not (Test-Path -LiteralPath $root)) { continue }
+        foreach ($k in $want.Keys) {
+            $w = $want[$k]; $ek = "$root\$($w.exe)"
+            if (-not (Test-Path -LiteralPath $ek)) { New-Item -Path $ek -Force | Out-Null; Set-ItemProperty -LiteralPath $ek -Name WOLPanelMade -Value 1 -Type DWord }
+            $uf = Get-ItemProperty -LiteralPath $ek -Name UseFilter -ErrorAction SilentlyContinue
+            if (-not $uf) {
+                # kunci milik program lain dengan sub-kunci tanpa FilterFullPath: UseFilter akan mengubah perilakunya, jangan disentuh
+                $other = @(Get-ChildItem -LiteralPath $ek -ErrorAction SilentlyContinue | Where-Object {
+                    $_.PSChildName -notlike 'WOLPanel-*' -and -not (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).FilterFullPath })
+                if ($other) { $res['lewati'] = 1 + [int]$res['lewati']; continue }
+                Set-ItemProperty -LiteralPath $ek -Name WOLPanelFilter -Value 1 -Type DWord
+            }
+            Set-ItemProperty -LiteralPath $ek -Name UseFilter -Value 1 -Type DWord
+            $sk = "$ek\$k"
+            if (-not (Test-Path -LiteralPath $sk)) { New-Item -Path $sk -Force | Out-Null }
+            Set-ItemProperty -LiteralPath $sk -Name FilterFullPath -Value $w.path
+            Set-ItemProperty -LiteralPath $sk -Name Debugger -Value $dbg
+        }
+    }
+    # lepas blokir yang tidak diminta lagi (hanya kunci buatan agen ini)
+    foreach ($ek in @($IfeoRoots | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue })) {
+        $mine = @(Get-ChildItem -LiteralPath $ek.PSPath -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -like 'WOLPanel-*' })
+        if (-not $mine) { continue }
+        foreach ($sk in $mine) { if (-not $want.ContainsKey($sk.PSChildName)) { Remove-Item -LiteralPath $sk.PSPath -Recurse -Force } }
+        $left = @(Get-ChildItem -LiteralPath $ek.PSPath -ErrorAction SilentlyContinue)
+        $props = Get-ItemProperty -LiteralPath $ek.PSPath -ErrorAction SilentlyContinue
+        if (-not $left -and $props.WOLPanelMade) { Remove-Item -LiteralPath $ek.PSPath -Recurse -Force; continue }
+        if (-not ($left | Where-Object { (Get-ItemProperty -LiteralPath $_.PSPath -ErrorAction SilentlyContinue).FilterFullPath }) -and $props.WOLPanelFilter) {
+            Remove-ItemProperty -LiteralPath $ek.PSPath -Name UseFilter, WOLPanelFilter -ErrorAction SilentlyContinue
+        }
+    }
+    return @{ ok = $true; blocked = $res; files = $want.Count; msg = "$($want.Count) file .exe diblokir." }
 }
 
 function Invoke-Cmdline([string]$cmdline, [int]$timeoutSec) {
@@ -593,6 +707,11 @@ function Handle($ctx) {
                 try { $osdate = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).InstallDate.ToString('yyyyMMdd') } catch {}
                 Write-Log "Pindai aplikasi: $($apps.Count) ditemukan"
                 Send-Json $ctx 200 @{ ok = $true; version = $AgentVersion; osdate = $osdate; apps = @($apps) }
+            }
+            'block' {
+                $r = Sync-Blocks @($c.apps)
+                Write-Log "Blokir aplikasi diminta $script:By : $($r.msg)"
+                Send-Json $ctx 200 $r
             }
             'uninstall' {
                 $r = Invoke-Uninstall ([string]$c.id)

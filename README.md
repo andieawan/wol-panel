@@ -268,6 +268,13 @@ Cara pakai:
 2. Pilih tindakan untuk aturan itu:
    - **Laporkan saja**: aplikasi ditandai di bagian *Cocok dengan aturan*, lalu Anda klik **Uninstall** sendiri.
    - **Hapus otomatis**: aplikasi langsung di-uninstall setiap kali komputer dipindai.
+     Bila uninstall otomatis gagal (mis. aplikasi harus dihapus manual), aplikasinya sekaligus **diblokir**.
+   - **Blokir (tidak bisa dijalankan)**: aplikasi tetap terpasang, tetapi semua `.exe` di foldernya ditolak Windows
+     (muncul pesan *Aplikasi diblokir*); yang sedang berjalan ditutup. Uninstaller tetap boleh dijalankan, jadi
+     aplikasi masih bisa dihapus manual. Memakai *Image File Execution Options* dengan filter path lengkap, sehingga
+     program lain dengan nama .exe sama tidak terpengaruh. Menghapus aturan / mengganti tindakannya melepas blokir
+     pada pindai berikutnya (atau langsung untuk komputer yang menyala). Butuh agen versi 11. Aplikasi sistem
+     (Windows, driver, Office, Edge, dll.) tidak pernah diblokir.
 3. Komputer yang menyala dipindai otomatis setiap 60 menit (bisa diubah, 0 = mati). Bisa juga dipindai kapan saja
    lewat **Pindai** atau **Pindai semua sekarang**.
 4. **Lihat aplikasi** menampilkan semua aplikasi di satu komputer dalam tiga kelompok:

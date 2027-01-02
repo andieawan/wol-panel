@@ -678,9 +678,12 @@ def scan_device(dev, user="otomatis", auto=True):
             return f"Gagal memindai {dev['name']}: {entry['error']}"
         n_flag = len(flagged(dev["id"]))
         removed = run_auto_rules(dev) if auto else []
+        err = sync_blocks(dev, user)
         msg = f"{dev['name']}: {len(entry['apps'])} aplikasi, {n_flag} cocok aturan."
         if removed:
             msg += f" Dihapus otomatis: {', '.join(removed)}."
+        if err:
+            msg += " " + err
         return msg
     finally:
         SCAN_BUSY.discard(dev["id"])
@@ -729,6 +732,46 @@ def run_auto_rules(dev):
         else:
             AUTO_FAIL[key] = time.time()
     return removed
+
+
+BLOCK_MIN_VERSION = 11   # agen mulai versi ini bisa memblokir aplikasi
+BLOCK_RESYNC = 6 * 3600  # kirim ulang daftar blokir minimal tiap 6 jam (memulihkan bila diubah manual)
+
+
+def block_wanted(dev_id):
+    """ID aplikasi di komputer ini yang harus diblokir: aturan Blokir, atau aturan Hapus otomatis yang gagal menghapusnya."""
+    sd = SCANS.get(dev_id) or {}
+    failed, dismissed = sd.get("failed") or {}, set(sd.get("dismissed", []))
+    return sorted(a["id"] for a, r in flagged(dev_id)
+                  if a["id"] not in dismissed and not PROTECTED.search(a.get("name", ""))
+                  and (r.get("block") or (r.get("auto") and a["id"] in failed)))
+
+
+def sync_blocks(dev, user="otomatis", force=False):
+    """Kirim daftar aplikasi yang diblokir ke agen (agen melepas blokir yang tidak ada di daftar)."""
+    if int(dev.get("agent_version") or 0) < BLOCK_MIN_VERSION or dev["id"] not in SCANS:
+        return None
+    sd = SCANS[dev["id"]]
+    want = block_wanted(dev["id"])
+    sent = sd.get("blocked_ids")
+    if sent is None and not want:
+        return None  # belum pernah memblokir apa pun di komputer ini
+    if not force and sent == want and time.time() - sd.get("block_time", 0) < BLOCK_RESYNC:
+        return None
+    try:
+        r = agent_cmd(dev, user, {"action": "block", "apps": want}, timeout=120)
+    except Exception as e:
+        return f"Gagal memblokir di {dev['name']}: {agent_error(e)}"
+    blocked = {k: int(v or 0) for k, v in (r.get("blocked") or {}).items() if k in want}
+    with SCAN_LOCK:
+        sd = SCANS.get(dev["id"])
+        if sd is not None:
+            sd.update(blocked=blocked, blocked_ids=want, block_time=int(time.time()))
+            save_scans()
+    if sent != want:
+        names = {a["id"]: a["name"] for a in sd.get("apps", [])}
+        write_log(user, "blokir-aplikasi", f"{dev['id']}:" + (", ".join(names.get(i, i) for i in want) or "semua blokir dilepas"), "-")
+    return None
 
 
 def scan_all(user="otomatis", only_due=False):
@@ -2591,6 +2634,7 @@ a.tag{text-decoration:none}
 pre.log{background:#0d1117;color:#d1d9e0;font:12px/1.5 ui-monospace,Consolas,monospace;padding:12px;border-radius:9px;
 max-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
 .joblog{margin:0}
+.rmode{gap:6px;flex-wrap:nowrap}.rmode select{width:auto;padding:6px 8px;font-size:13px}
 .perf{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px}.perf.stale{opacity:.6}
 .meters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
 @media (max-width:640px){.meters{grid-template-columns:repeat(2,minmax(0,1fr))}}
@@ -2873,7 +2917,7 @@ LOG_LABELS = {
     "token-agen": "Membuat perintah pasang agen", "unduh-agen": "Pemasang agen diunduh",
     "lepas-agen": "Melepas agen", "ip-berubah": "IP berubah, diperbarui otomatis",
     "pindai": "Memindai aplikasi", "uninstall": "Uninstall", "uninstall-gagal": "Uninstall gagal",
-    "hapus-otomatis": "Hapus otomatis", "hapus-otomatis-gagal": "Hapus otomatis gagal",
+    "hapus-otomatis": "Hapus otomatis", "hapus-otomatis-gagal": "Hapus otomatis gagal", "blokir-aplikasi": "Blokir aplikasi",
     "aturan-aplikasi": "Mengubah aturan aplikasi", "perbarui-agen": "Memperbarui agen",
     "terminal": "Membuka terminal", "terminal-izin": "Mengizinkan terminal", "cek-agen": "Cek agen server", "terminal-cabut": "Mencabut izin terminal",
     "terminal-gagal": "Gagal membuka kunci terminal", "terminal-buka-kunci": "Membuka kunci terminal",
@@ -2998,7 +3042,7 @@ def log_list(n=8):
         label = LOG_LABELS.get(act, act)
         if (act.startswith("vm-") or act.startswith("terminal")) and ":" in target:
             label += " " + target.split(":", 1)[1]
-        elif act.startswith(("uninstall", "hapus-otomatis", "perbarui-agen", "ip-berubah")) and ":" in target:
+        elif act.startswith(("uninstall", "hapus-otomatis", "perbarui-agen", "ip-berubah", "blokir-aplikasi")) and ":" in target:
             did, info = target.split(":", 1)
             label += f" di {names.get(did, did)} — {info}"
         elif act in ("pindai", "aturan-aplikasi"):
@@ -3826,6 +3870,35 @@ f.addEventListener('change',upd);upd();
     return shell(user, csrf, "/wallpaper", drift + form + res, q, js)
 
 
+RULE_MODES = {"report": "Laporkan saja", "auto": "Hapus otomatis", "block": "Blokir (tidak bisa dijalankan)"}
+
+
+def rule_tags(a, r, sd):
+    """Tanda tindakan aturan untuk satu aplikasi di satu komputer."""
+    prot = PROTECTED.search(a.get("name", ""))
+    if (r.get("auto") or r.get("block")) and prot:
+        tag = '<span class="tag">Dilindungi — tindak manual</span>'
+    elif r.get("block"):
+        tag = '<span class="tag bad">Blokir</span>'
+    elif r.get("auto"):
+        tag = '<span class="tag bad">Hapus otomatis</span>'
+    else:
+        tag = '<span class="tag warn">Dilaporkan</span>'
+    if a["id"] in (sd.get("failed") or {}):
+        tag += ' <span class="tag bad">Gagal dihapus</span>'
+    if a["id"] in (sd.get("blocked") or {}):
+        n = sd["blocked"][a["id"]]
+        tag += (f' <span class="tag bad" title="{n} file .exe ditolak Windows; uninstaller tetap bisa dijalankan">Diblokir</span>' if n
+                else ' <span class="tag warn" title="Folder aplikasi tidak ditemukan, jadi tidak ada file yang bisa diblokir">Blokir gagal</span>')
+    elif a["id"] in block_wanted_cached(sd):
+        tag += ' <span class="tag warn">Menunggu blokir</span>'
+    return tag
+
+
+def block_wanted_cached(sd):
+    return set(sd.get("_want", []))
+
+
 def apps_page(user, csrf, q):
     dev_id = q.get("dev", [""])[0]
     if dev_id:
@@ -3848,12 +3921,9 @@ def apps_page(user, csrf, q):
             continue
         rows = []
         sd = SCANS.get(d["id"]) or {}
+        sd = dict(sd, _want=block_wanted(d["id"]))
         for a, r in items:
-            mode = ('<span class="tag bad">Hapus otomatis</span>' if r.get("auto") else '<span class="tag warn">Dilaporkan</span>')
-            if r.get("auto") and PROTECTED.search(a.get("name", "")):
-                mode = '<span class="tag">Dilindungi — hapus manual</span>'
-            if a["id"] in (sd.get("failed") or {}):
-                mode += ' <span class="tag bad">Gagal dihapus</span>'
+            mode = rule_tags(a, r, sd)
             rows.append(f'<div class="row"><div class="row-main"><b>{E(a["name"])}</b> {mode}'
                         f'<div class="mut small">{app_meta(a, sd.get("osdate", ""))}</div></div>{uninstall_form(csrf, d, a)}</div>')
         groups.append(f'<div class="group"><div class="group-head"><h3>{E(d["name"])}</h3>{scan_label(d["id"])}</div>'
@@ -3899,11 +3969,15 @@ def apps_page(user, csrf, q):
     rrows = []
     for r in CFG.get("app_rules", []):
         c = counts.get(r["id"], [0, set()])
-        mode = '<span class="tag bad">Hapus otomatis</span>' if r.get("auto") else '<span class="tag warn">Dilaporkan</span>'
-        toggle = "Jadikan laporan saja" if r.get("auto") else "Jadikan hapus otomatis"
-        tform = (f'<form method="post" action="/apps/rules/toggle" '
-                 + ("" if r.get("auto") else confirm(f"Aplikasi yang cocok dengan '{r['pattern']}' akan langsung di-uninstall setiap kali komputer dipindai, tanpa konfirmasi.", "Aktifkan", "Hapus otomatis?"))
-                 + f'>{hidden(csrf, rid=r["id"])}<button class="btn sm">{toggle}</button></form>')
+        cur = "block" if r.get("block") else "auto" if r.get("auto") else "report"
+        mode = {"block": '<span class="tag bad">Blokir</span>', "auto": '<span class="tag bad">Hapus otomatis</span>',
+                "report": '<span class="tag warn">Dilaporkan</span>'}[cur]
+        opts = "".join(f'<option value="{k}"{" selected" if k == cur else ""}>{v}</option>' for k, v in RULE_MODES.items())
+        warn = (f"Tindakan aturan '{r['pattern']}' akan diubah. Hapus otomatis langsung meng-uninstall aplikasi yang cocok "
+                "tanpa konfirmasi; Blokir langsung menutup aplikasinya dan Windows menolak menjalankannya.")
+        tform = (f'<form method="post" action="/apps/rules/toggle" class="inline rmode" {confirm(warn, "Ubah", "Ubah tindakan?")}>'
+                 f'{hidden(csrf, rid=r["id"])}<select name="mode" aria-label="Tindakan aturan {E(r["pattern"])}">{opts}</select>'
+                 f'<button class="btn sm">Ubah</button></form>')
         rrows.append(f'<div class="row"><div class="row-main"><b class="mono">{E(r["pattern"])}</b> {mode}'
                      f'<div class="mut small">Cocok {c[0]} aplikasi di {len(c[1])} komputer</div></div>'
                      f'<div class="acts">{tform}{del_form("/apps/rules/delete", csrf, "Aturan " + r["pattern"] + " akan dihapus. Aplikasi yang sudah terpasang tidak terpengaruh.", "Hapus aturan?", rid=r["id"])}</div></div>')
@@ -3911,11 +3985,13 @@ def apps_page(user, csrf, q):
     rule_style = ' style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line)"' if rrows else ""
     rule_form = f"""<form method="post" action="/apps/rules/add"{rule_style}>{hidden(csrf)}
 <div class="inline"><label>Nama aplikasi<input name="pattern" required maxlength="80" placeholder="mis. roblox" spellcheck="false"></label>
-<label style="flex:0 1 220px">Tindakan<select name="mode"><option value="report">Laporkan saja</option><option value="auto">Hapus otomatis</option></select></label>
+<label style="flex:0 1 240px">Tindakan<select name="mode"><option value="report">Laporkan saja</option><option value="auto">Hapus otomatis</option><option value="block">Blokir (tidak bisa dijalankan)</option></select></label>
 <button class="btn primary" style="margin-bottom:1px">Tambah aturan</button></div>
 <p class="mut small" style="margin:8px 0 0">Tanpa tanda <span class="mono">*</span> berarti "nama mengandung". Huruf besar/kecil tidak dibedakan.
 Contoh: <span class="mono">roblox</span>, <span class="mono">Google Play Games</span>, <span class="mono">*minecraft*</span>.
-Aplikasi sistem (Windows, driver, .NET, Visual C++, Office, Edge) tidak pernah dihapus otomatis.</p></form>"""
+Aplikasi sistem (Windows, driver, .NET, Visual C++, Office, Edge) tidak pernah dihapus atau diblokir otomatis.<br>
+<b>Blokir</b>: semua .exe di folder aplikasi ditolak Windows (uninstaller tetap boleh jalan), cocok untuk aplikasi yang harus
+di-uninstall manual. <b>Hapus otomatis</b> juga memblokir aplikasi yang gagal dihapus. Butuh agen versi 11.</p></form>"""
     interval = f"""<form method="post" action="/apps/interval" class="inline" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">{hidden(csrf)}
 <label style="flex:0 1 260px">Pindai otomatis setiap (menit)<input name="minutes" type="number" min="0" max="1440" value="{int(CFG.get('scan_minutes', 60))}"></label>
 <button class="btn">Simpan</button></form><p class="mut small" style="margin:6px 0 0">0 = hanya saat tombol Pindai diklik.</p>"""
@@ -3933,14 +4009,13 @@ def apps_device_page(user, csrf, q, dev):
     apps, osdate = s.get("apps", []), s.get("osdate", "")
     failed = s.get("failed") or {}
     groups = {k: [] for k, _ in SOURCES}
+    sdw = dict(s, _want=block_wanted(dev["id"]))
     for a in apps:
         r = match_rule(a)
         tag = ""
         if r:
-            tag = ' <span class="tag bad">Hapus otomatis</span>' if r.get("auto") else ' <span class="tag warn">Cocok aturan</span>'
-            if r.get("auto") and PROTECTED.search(a.get("name", "")):
-                tag = ' <span class="tag">Dilindungi — hapus manual</span>'
-        if a["id"] in failed:
+            tag = " " + rule_tags(a, r, sdw)
+        elif a["id"] in failed:
             tag += ' <span class="tag bad">Gagal dihapus</span>'
         if user_installed(a):
             tag += ' <span class="tag acc">Dipasang sendiri</span>'
@@ -5342,13 +5417,14 @@ class Handler(BaseHTTPRequestHandler):
             return self.back("/apps", "Aturan minimal 3 huruf (selain tanda *).", True, **back)
         if any(r["pattern"].lower() == pattern.lower() for r in CFG["app_rules"]):
             return self.back("/apps", f"Aturan '{pattern}' sudah ada.", True, **back)
-        auto = form.get("mode") == "auto"
-        CFG["app_rules"].append({"id": secrets.token_hex(4), "pattern": pattern, "auto": auto})
+        mode = form.get("mode")
+        auto, block = mode == "auto", mode == "block"
+        CFG["app_rules"].append({"id": secrets.token_hex(4), "pattern": pattern, "auto": auto, "block": block})
         save_config(CFG)
         write_log(user, "aturan-aplikasi", pattern, ip)
-        if auto:
-            threading.Thread(target=self.auto_now, daemon=True).start()
-        msg = f"Aturan '{pattern}' ditambahkan" + (" — aplikasi yang cocok dihapus di latar belakang." if auto else ".")
+        threading.Thread(target=self.auto_now, daemon=True).start()
+        msg = f"Aturan '{pattern}' ditambahkan" + (" — aplikasi yang cocok dihapus di latar belakang." if auto else
+                                                  " — aplikasi yang cocok diblokir di latar belakang." if block else ".")
         return self.back("/apps", msg, **back)
 
     @staticmethod
@@ -5358,6 +5434,7 @@ class Handler(BaseHTTPRequestHandler):
                 SCAN_BUSY.add(d["id"])
                 try:
                     run_auto_rules(d)
+                    sync_blocks(d)
                 finally:
                     SCAN_BUSY.discard(d["id"])
 
@@ -5365,12 +5442,12 @@ class Handler(BaseHTTPRequestHandler):
         r = next((r for r in CFG["app_rules"] if r["id"] == form.get("rid")), None)
         if not r:
             return self.back("/apps", "Aturan tidak ditemukan.", True)
-        r["auto"] = not r.get("auto")
+        mode = form.get("mode") if form.get("mode") in RULE_MODES else ("report" if r.get("auto") else "auto")
+        r["auto"], r["block"] = mode == "auto", mode == "block"
         save_config(CFG)
         write_log(user, "aturan-aplikasi", r["pattern"], ip)
-        if r["auto"]:
-            threading.Thread(target=self.auto_now, daemon=True).start()
-        return self.back("/apps", f"Aturan '{r['pattern']}' sekarang " + ("hapus otomatis." if r["auto"] else "hanya dilaporkan."))
+        threading.Thread(target=self.auto_now, daemon=True).start()
+        return self.back("/apps", f"Aturan '{r['pattern']}' sekarang: {RULE_MODES[mode]}.")
 
     def do_rule_delete(self, form, user, ip):
         r = next((r for r in CFG["app_rules"] if r["id"] == form.get("rid")), None)
@@ -5379,6 +5456,7 @@ class Handler(BaseHTTPRequestHandler):
         CFG["app_rules"] = [x for x in CFG["app_rules"] if x["id"] != r["id"]]
         save_config(CFG)
         write_log(user, "aturan-aplikasi", r["pattern"], ip)
+        threading.Thread(target=self.auto_now, daemon=True).start()  # blokir dari aturan ini dilepas
         return self.back("/apps", f"Aturan '{r['pattern']}' dihapus.")
 
     def do_scan_interval(self, form, user, ip):
