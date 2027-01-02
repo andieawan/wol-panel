@@ -40,7 +40,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlencode, urlparse
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.environ.get("WOL_CONFIG", os.path.join(BASE, "config.json"))
@@ -2691,6 +2691,17 @@ max-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin
 .scr-act{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1.2em}
 .scr-meta{display:flex;gap:6px;flex-wrap:wrap}.scr-meta .tag:empty,.scrbig-act .tag:empty{display:none}
 .scr-flag{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.instup{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:10px}.instup .bar{display:none;flex:1 1 100%}
+.instup.busy .bar{display:block}.instup.busy label.btn{pointer-events:none;opacity:.5}.instup[data-err="1"] .up-txt{color:var(--err)}
+.bar{display:inline-block;height:6px;width:90px;border-radius:3px;background:var(--line);overflow:hidden;vertical-align:middle}
+.bar i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.inst-edit{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px}.inst-edit label{margin:0;flex:1 1 220px;font-size:13px}
+.inst-edit label.sm-in{flex:0 0 auto}.inst-edit .unit{display:flex;gap:4px;align-items:center}.inst-edit input[type=number]{width:72px}.inst-edit .unit{margin-top:6px}.inst-edit .unit input{margin-top:0}
+.inst-pick{display:grid;gap:4px}.ijob{border-top:1px solid var(--line);padding:10px 0}.ijob:first-child{border-top:0}
+.ijob summary{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;cursor:pointer;list-style:none}
+.ijob summary::-webkit-details-marker{display:none}.ijob-h{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.ijob-c{display:flex;gap:4px;flex-wrap:wrap}
+.ijob-rows{margin-top:8px;display:grid;gap:4px}.irow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:14px}
+.ijob-acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}.ijob-acts:empty{display:none}
 .scrbig-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-2px 0 8px;font-size:14px}.scrsum{display:flex;gap:6px;margin:0 0 12px}
 .scrbig{width:min(1200px,96vw);max-width:none;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg)}
 .scrbig::backdrop{background:rgba(0,0,0,.6)}.scrbig-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}.scrbig-head h2{margin:0;font-size:17px}
@@ -2814,7 +2825,7 @@ background:var(--ok-soft);color:var(--fg);border:1px solid color-mix(in srgb,var
 .subtabs{margin-bottom:20px}.sec-head h2{white-space:nowrap}
 .tabs a{flex:1;text-align:center;padding:8px 12px;border-radius:8px;text-decoration:none;color:var(--mut);font-weight:600;font-size:14px;white-space:nowrap}
 .tabs a[aria-current=page]{background:var(--card);color:var(--fg);box-shadow:var(--shadow),inset 0 0 0 1px var(--line)}
-@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}.subtabs{grid-template-columns:repeat(auto-fit,minmax(90px,1fr))}.subtabs a:last-child:nth-child(odd){grid-column:auto}
+@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}.subtabs{grid-template-columns:repeat(auto-fit,minmax(74px,1fr))}.subtabs a{padding-left:4px;padding-right:4px}.subtabs a:last-child:nth-child(odd){grid-column:auto}
 .htabs{grid-template-columns:repeat(var(--hcols,2),minmax(0,1fr))}.htabs a:last-child:nth-child(odd){grid-column:auto}
 .htabs a{flex-direction:column;gap:3px;padding:8px 4px;text-align:center;line-height:1.2;white-space:normal;min-height:56px}
 .wbar{display:grid;grid-template-columns:1fr 1fr;gap:8px}.wbar>form .btn{width:100%;justify-content:center}
@@ -3033,8 +3044,8 @@ def flash(q):
 def shell(user, csrf, active, content, q, script=""):
     links, sub = [("/", "Beranda")], []
     if is_admin(user):
-        # menu digabung: Komputer = Aplikasi | Wallpaper | Layar, Server = Server | Log | Terminal
-        comp = [("/apps", "Aplikasi"), ("/wallpaper", "Wallpaper")]
+        # menu digabung: Komputer = Aplikasi | Pasang | Wallpaper | Layar, Server = Server | Log | Terminal
+        comp = [("/apps", "Aplikasi"), ("/pasang", "Pasang"), ("/wallpaper", "Wallpaper")]
         if any(dev_kind(d) == "lab" for d in CFG.get("devices", [])):
             comp.append(("/layar", "Layar"))
         srv = [("/servers", "Server")]
@@ -4570,6 +4581,195 @@ def vm_logs(vm, kind, n):
     return r.stdout, None
 
 
+# ------------------------------------------------------- pasang aplikasi jarak jauh (menu Komputer -> Pasang)
+# Installer diunggah sekali ke panel; agen tiap komputer mengunduhnya dari panel (jaringan lokal) lalu memasang senyap.
+INST_DIR = os.path.join(BASE, "installers")
+INST_STATE_PATH = os.environ.get("WOL_INSTALL", os.path.join(BASE, "install.json"))
+INST_MIN_AGENT = 15
+INST_MAX = 8 * 1024 ** 3         # ukuran installer maksimal
+INST_PARALLEL = 4                # komputer yang mengunduh bersamaan (agar jaringan tidak macet)
+INST_QUEUE_DAYS = 7              # antrean komputer yang tidak kunjung dinyalakan
+INST_LOCK = threading.Lock()
+INSTALL = {"jobs": []}
+INST_NEXT = {}                   # (job, komputer) -> waktu cek berikutnya untuk komputer yang mati
+INST_WAKE = threading.Event()
+
+# jenis installer: (penanda di awal file, nama, perintah senyap bawaan)
+INST_KINDS = (
+    (b"Inno Setup", "Inno Setup", "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-"),
+    (b"Nullsoft", "NSIS", "/S"),
+    (b".wixburn", "WiX Burn", "/quiet /norestart"),
+    (b"Advanced Installer", "Advanced Installer", "/exenoui /qn /norestart"),
+    (b"InstallShield", "InstallShield", '/s /v"/qn /norestart"'),
+    (b"Squirrel", "Squirrel", "--silent"),
+)
+
+
+def detect_installer(head, ext):
+    """(jenis, perintah senyap usulan, yakin?) dari beberapa MB awal file installer."""
+    if ext == "msi":
+        return "MSI", "", True  # /qn /norestart sudah ditambahkan agen
+    for sig, name, args in INST_KINDS:
+        if sig in head:
+            return name, args, True
+    return "Tidak dikenal", "/S", False
+
+
+def inst_path(it):
+    return os.path.join(INST_DIR, f"{it['id']}.{it['ext']}")
+
+
+def load_install():
+    global INSTALL
+    try:
+        with open(INST_STATE_PATH, encoding="utf-8") as f:
+            INSTALL = json.load(f)
+        INSTALL.setdefault("jobs", [])
+    except (FileNotFoundError, ValueError):
+        INSTALL = {"jobs": []}
+
+
+def save_install():
+    tmp = INST_STATE_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(INSTALL, f, ensure_ascii=False)
+    os.replace(tmp, INST_STATE_PATH)
+
+
+INST_ACTIVE = ("mulai", "unduh", "pasang")
+INST_DONE = ("ok", "gagal", "batal")
+INST_LABEL = {"antre": "antre", "mulai": "memulai", "unduh": "mengunduh", "pasang": "memasang", "ok": "berhasil",
+              "gagal": "gagal", "batal": "dibatalkan"}
+
+
+def job_done(job):
+    return all(t["state"] in INST_DONE for t in job["targets"].values())
+
+
+def inst_busy_devices():
+    """Komputer yang sedang menjalankan pemasangan (satu per komputer)."""
+    return {did for j in INSTALL["jobs"] for did, t in j["targets"].items() if t["state"] in INST_ACTIVE}
+
+
+def inst_set(job_id, did, **kw):
+    with INST_LOCK:
+        job = next((j for j in INSTALL["jobs"] if j["id"] == job_id), None)
+        t = job and job["targets"].get(did)
+        if not t:
+            return None
+        old = t["state"]
+        t.update(kw, t=int(time.time()))
+        if job_done(job) and not job.get("end"):
+            job["end"] = int(time.time())
+        save_install()
+        return old
+
+
+def inst_start_one(job, did, dev):
+    """Kirim perintah pasang ke satu komputer yang sedang hidup."""
+    try:
+        panel = local_ip_for(dev["ip"])
+    except OSError:
+        return inst_set(job["id"], did, msg="IP komputer tidak bisa dijangkau")
+    payload = {"action": "install", "job": job["id"], "sha256": job["inst"], "ext": job["ext"], "size": job["size"],
+               "args": job["args"], "minutes": job["minutes"],
+               "url": f"http://{panel}:{int(CFG.get('port', 8080))}/inst/{job['inst']}.{job['ext']}"}
+    try:
+        r = agent_cmd(dev, job["by"], payload, timeout=30)
+    except Exception as e:
+        return inst_set(job["id"], did, msg=agent_error(e))
+    if r.get("ok"):
+        inst_set(job["id"], did, state="mulai", msg="Memulai", pct=None, seen=int(time.time()))
+    elif r.get("busy"):
+        inst_set(job["id"], did, msg="menunggu pemasangan lain di komputer ini selesai")
+    else:
+        inst_set(job["id"], did, state="gagal", msg=clean_text(r.get("msg")) or "ditolak agen")
+        write_log("otomatis", "pasang-gagal", f"{did}: {job['name']}", "-")
+
+
+def inst_poll_one(job, did, dev):
+    """Tanyakan kemajuan pemasangan ke agen."""
+    t = job["targets"][did]
+    try:
+        r = agent_cmd(dev, job["by"], {"action": "installstatus", "job": job["id"]}, timeout=10)
+    except Exception:
+        # komputer mati / agen dimulai ulang: tunggu; bila terlalu lama hilang, ulangi dari antrean
+        if time.time() - t.get("seen", t["t"]) > 1800:
+            inst_set(job["id"], did, state="antre", msg="komputer tidak terjangkau, diulang saat hidup")
+        return
+    st, now = r.get("state"), int(time.time())
+    if st == "ok" or st == "gagal":
+        inst_set(job["id"], did, state=st, msg=clean_text(r.get("msg")) or "-", pct=None, seen=now)
+        write_log("otomatis", "pasang-berhasil" if st == "ok" else "pasang-gagal", f"{dev['id']}: {job['name']}", "-")
+        if st == "ok":  # perbarui daftar aplikasi komputer ini
+            threading.Thread(target=lambda: scan_device(dev, "otomatis"), daemon=True).start()
+    elif st in INST_ACTIVE and (r.get("running") or int(r.get("age") or 0) < 90):
+        inst_set(job["id"], did, state=st, msg=clean_text(r.get("msg")), pct=r.get("pct"), seen=now)
+    else:  # proses pasang hilang (komputer dimatikan saat mengunduh) atau status tidak ada
+        tries = t.get("tries", 0) + 1
+        if tries > 3:
+            inst_set(job["id"], did, state="gagal", msg="pemasangan terhenti berkali-kali", tries=tries, seen=now)
+        else:
+            inst_set(job["id"], did, state="antre", msg="pemasangan terhenti, diulang", tries=tries, seen=now)
+
+
+def install_tick():
+    devs = {d["id"]: d for d in CFG.get("devices", [])}
+    now = time.time()
+    with INST_LOCK:
+        jobs = [json.loads(json.dumps(j)) for j in INSTALL["jobs"] if not job_done(j)]
+    polls, starts = [], []
+    busy = set()
+    for job in jobs:
+        for did, t in job["targets"].items():
+            if t["state"] in INST_ACTIVE:
+                busy.add(did)
+    downloading = sum(1 for j in jobs for t in j["targets"].values() if t["state"] in ("mulai", "unduh"))
+    for job in jobs:
+        for did, t in job["targets"].items():
+            dev = devs.get(did)
+            if t["state"] in INST_DONE:
+                continue
+            if not dev or not dev.get("agent_secret") or not dev.get("ip"):
+                inst_set(job["id"], did, state="gagal", msg="komputer dihapus / tanpa agen")
+            elif t["state"] in INST_ACTIVE:
+                polls.append((job, did, dev))
+            elif now - job["time"] > INST_QUEUE_DAYS * 86400:
+                inst_set(job["id"], did, state="gagal", msg=f"tidak dinyalakan selama {INST_QUEUE_DAYS} hari")
+            elif int(dev.get("agent_version") or 0) < INST_MIN_AGENT:
+                if t.get("msg") != "agen perlu diperbarui":
+                    inst_set(job["id"], did, msg="agen perlu diperbarui")
+            elif did not in busy and downloading >= INST_PARALLEL:
+                if not t.get("msg"):
+                    inst_set(job["id"], did, msg="menunggu giliran unduh")
+            elif did not in busy and now >= INST_NEXT.get((job["id"], did), 0):
+                INST_NEXT[(job["id"], did)] = now + 20  # komputer mati dicek lagi 20 detik kemudian
+                if is_online_cached(dev) and agent_ping(dev)[0]:
+                    busy.add(did)
+                    downloading += 1
+                    starts.append((job, did, dev))
+                elif t.get("msg") != "menunggu komputer dihidupkan":
+                    inst_set(job["id"], did, msg="menunggu komputer dihidupkan")
+    work = [(inst_poll_one, x) for x in polls] + [(inst_start_one, x) for x in starts]
+    if work:
+        with ThreadPoolExecutor(max_workers=min(16, len(work))) as ex:
+            list(ex.map(lambda w: w[0](*w[1]), work))
+    for k in [k for k in INST_NEXT if now - INST_NEXT[k] > 3600]:
+        INST_NEXT.pop(k, None)
+    return bool(jobs)
+
+
+def install_loop():
+    while True:
+        try:
+            active = install_tick()
+        except Exception as e:
+            print("pasang aplikasi:", e, file=sys.stderr)
+            active = True
+        INST_WAKE.wait(3 if active else 30)
+        INST_WAKE.clear()
+
+
 # ------------------------------------------------------- cuplikan layar komputer lab (menu Layar)
 SCREEN_MIN_VERSION = 12
 SCREEN_CACHE = {}     # id komputer -> (waktu, hasil); beberapa penonton berbagi satu permintaan ke agen
@@ -4666,6 +4866,150 @@ tiles.forEach(function(t){t.onclick=function(){bigId=t.dataset.id;big.querySelec
 big.addEventListener('close',function(){bigId=null});
 big.querySelector('[data-close]').onclick=function(){big.close()};
 })();"""
+
+
+PASANG_JS = r"""(function(){
+var csrf=document.querySelector('input[name=csrf]').value;
+var fi=document.getElementById('instfile'),box=document.getElementById('instup'),bar=box&&box.querySelector('.bar i'),txt=box&&box.querySelector('.up-txt');
+if(fi)fi.onchange=function(){var f=fi.files[0];if(!f)return;
+ if(!/\.(exe|msi)$/i.test(f.name)){txt.textContent='File harus .exe atau .msi.';box.dataset.err=1;fi.value='';return}
+ if(f.size>MAXSIZE){txt.textContent='File terlalu besar.';box.dataset.err=1;fi.value='';return}
+ box.dataset.err='';box.classList.add('busy');fi.disabled=true;
+ var x=new XMLHttpRequest();x.open('POST','/pasang/upload');x.setRequestHeader('X-CSRF',csrf);
+ x.setRequestHeader('X-File-Name',encodeURIComponent(f.name));x.setRequestHeader('Content-Type','application/octet-stream');
+ var t0=Date.now();
+ x.upload.onprogress=function(e){if(!e.lengthComputable)return;var p=e.loaded/e.total,s=(Date.now()-t0)/1000,sp=e.loaded/Math.max(s,.1);
+  bar.style.width=(p*100).toFixed(1)+'%';
+  txt.textContent=(p<1?'Mengunggah '+f.name+' · '+(p*100).toFixed(0)+'% · '+(sp/1048576).toFixed(1)+' MB/s'+
+   (p>.02?' · sisa ±'+Math.ceil((e.total-e.loaded)/sp/60)+' mnt':''):'Memeriksa file di server…')};
+ x.onload=function(){var r={};try{r=JSON.parse(x.responseText)}catch(e){}
+  if(r.go){location=r.go;return}
+  box.classList.remove('busy');box.dataset.err=1;fi.disabled=false;fi.value='';txt.textContent=r.msg||('Gagal mengunggah (kode '+x.status+').')};
+ x.onerror=function(){box.classList.remove('busy');box.dataset.err=1;fi.disabled=false;fi.value='';txt.textContent='Unggahan terputus. Coba lagi.'};
+ x.send(f)};
+var f=document.getElementById('instform');
+if(f){var go=document.getElementById('instgo');
+ function boxes(){return f.querySelectorAll('.wp-devs input[type=checkbox]:not(:disabled)')}
+ function toggle(l){var on=[].some.call(l,function(i){return !i.checked});l.forEach(function(i){i.checked=on});upd()}
+ f.querySelectorAll('.grpall').forEach(function(b){b.onclick=function(){toggle(b.closest('fieldset').querySelectorAll('input:not(:disabled)'))}});
+ function upd(){var n=f.querySelectorAll('.wp-devs input:checked').length,it=f.querySelector('input[name=inst]:checked');
+  go.disabled=!n||!it;go.textContent=!it?'Pilih installer dulu':n?'Pasang ke '+n+' komputer':'Pilih komputer dulu';
+  if(it)f.dataset.confirm=it.dataset.name+' dipasang senyap di '+n+' komputer. Komputer yang sedang mati dipasang saat dihidupkan (antre sampai '+DAYS+' hari).'}
+ f.addEventListener('change',upd);upd()}
+var st=document.getElementById('inststat');
+if(st&&st.dataset.live){var timer=setInterval(async function(){if(document.hidden)return;
+ try{var r=await fetch('/api/pasang',{cache:'no-store'});if(r.status===401){location='/login';return}
+  var h=await r.text();var open=[].map.call(st.querySelectorAll('details[open]'),function(d){return d.dataset.job});
+  st.innerHTML=h;open.forEach(function(j){var d=st.querySelector('details[data-job="'+j+'"]');if(d)d.open=true});
+  if(!st.querySelector('[data-running]'))clearInterval(timer)}catch(e){}},3000)}
+})();"""
+
+
+def pasang_status_html(csrf):
+    names = {d["id"]: d for d in CFG.get("devices", [])}
+    with INST_LOCK:
+        jobs = json.loads(json.dumps(INSTALL["jobs"]))
+    if not jobs:
+        return '<p class="mut small" style="margin:0">Belum ada pemasangan.</p>'
+    out = []
+    order = {"unduh": 0, "mulai": 0, "pasang": 1, "antre": 2, "gagal": 3, "batal": 4, "ok": 5}
+    for job in reversed(jobs):
+        ts = job["targets"]
+        cnt = {}
+        for t in ts.values():
+            cnt[t["state"]] = cnt.get(t["state"], 0) + 1
+        running = not job_done(job)
+        chips = " ".join(f'<span class="tag {"ok" if k == "ok" else "bad" if k == "gagal" else "warn" if k in INST_ACTIVE else ""}">'
+                         f'{v} {INST_LABEL[k]}</span>' for k, v in sorted(cnt.items(), key=lambda kv: order.get(kv[0], 9)))
+        rows = []
+        for did, t in sorted(ts.items(), key=lambda kv: (order.get(kv[1]["state"], 9), name_key(names.get(kv[0]) or {"name": kv[0]}))):
+            d = names.get(did) or {"name": did, "id": did}
+            cls = {"ok": "ok", "gagal": "bad", "unduh": "warn", "mulai": "warn", "pasang": "warn"}.get(t["state"], "")
+            pct = t.get("pct")
+            bar = (f'<span class="bar" title="{pct}%"><i style="width:{max(0, min(100, int(pct)))}%"></i></span>'
+                   if t["state"] == "unduh" and pct is not None else "")
+            fix = (f' <a class="small" href="/settings?edit={quote(d["id"])}">Perbarui agen</a>'
+                   if t.get("msg") == "agen perlu diperbarui" else "")
+            rows.append(f'<div class="irow"><b>{E(d["name"])}</b><span class="tag {cls}">{INST_LABEL[t["state"]]}'
+                        f'{f" {pct}%" if bar else ""}</span>{bar}<span class="small mut">{E(t.get("msg") or "")}{fix}</span></div>')
+        acts = []
+        if cnt.get("antre"):
+            acts.append(f'<form method="post" action="/pasang/cancel" {confirm("Komputer yang masih antre dibatalkan. Yang sedang dipasang tetap dilanjutkan.", "Batalkan", "Batalkan antrean?")}>'
+                        f'{hidden(csrf, job=job["id"])}<button class="btn sm quiet">Batalkan antrean</button></form>')
+        if cnt.get("gagal") or cnt.get("batal"):
+            acts.append(f'<form method="post" action="/pasang/retry">{hidden(csrf, job=job["id"])}'
+                        f'<button class="btn sm">Ulangi yang gagal</button></form>')
+        if not running:
+            acts.append(f'<form method="post" action="/pasang/forget">{hidden(csrf, job=job["id"])}'
+                        f'<button class="btn sm quiet" title="Hapus dari riwayat">Hapus</button></form>')
+        when = time.strftime("%d/%m %H:%M", time.localtime(job["time"]))
+        out.append(f'<details class="ijob" data-job="{E(job["id"])}"{" open data-running=1" if running else ""}>'
+                   f'<summary><span class="ijob-h">{"<span class=spin></span>" if running else ""}<b>{E(job["name"])}</b>'
+                   f'<span class="small mut">{when} · {E(job["by"])} · {len(ts)} komputer</span></span><span class="ijob-c">{chips}</span></summary>'
+                   f'<div class="ijob-rows">{"".join(rows)}</div><div class="ijob-acts">{"".join(acts)}</div></details>')
+    return "".join(out)
+
+
+def pasang_page(user, csrf, q):
+    items = CFG.get("installers", [])
+    lib = []
+    for it in items:
+        warn = "" if it.get("sure") else ' <span class="tag warn" title="Jenis installer tidak dikenali">periksa perintah senyap</span>'
+        lib.append(f"""<div class="row inst"><div class="row-main"><b>{E(it["name"])}</b> <span class="tag">{E(it["kind"])}</span>{warn}
+<div class="small mut">{E(it["file"])} · {fmt_bytes(it["size"])}</div>
+<form method="post" action="/pasang/edit" class="inst-edit">{hidden(csrf, id=it["id"])}
+<label>Perintah senyap{' tambahan' if it["ext"] == "msi" else ''}<input name="args" value="{E(it["args"])}" maxlength="300"
+ placeholder="{'kosongkan bila tidak perlu' if it['ext'] == 'msi' else 'mis. /S'}"></label>
+<label class="sm-in">Batas waktu<span class="unit"><input name="minutes" type="number" min="5" max="180" value="{int(it.get("minutes") or 30)}"> mnt</span></label>
+<button class="btn sm">Simpan</button></form></div>
+<div class="acts">{del_form("/pasang/delete", csrf, it["name"] + " dihapus dari server panel. Aplikasi yang sudah terpasang di komputer tidak berubah.", "Hapus installer?", id=it["id"])}</div></div>""")
+    free = shutil.disk_usage(BASE).free
+    upload = f"""<div class="instup" id="instup"><label class="btn" for="instfile">{icon('plus')}Unggah installer</label>
+<input type="file" id="instfile" accept=".exe,.msi" hidden>
+<span class="up-txt small mut">.exe / .msi, maks. {fmt_bytes(INST_MAX)} · sisa ruang server {fmt_bytes(free)}</span>
+<span class="bar"><i></i></span></div>"""
+    lib_html = "".join(lib) or '<p class="mut small" style="margin:6px 0 0">Belum ada installer. Unggah file .exe atau .msi.</p>'
+    # komputer
+    groups = {}
+    for d in by_name(CFG.get("devices", [])):
+        groups.setdefault(clean_group(d.get("group")), []).append(d)
+    boxes, ready = [], 0
+    for g, ds in keep_group_order(groups).items():
+        row = []
+        for d in ds:
+            v = d.get("agent_version")
+            if not (d.get("agent_secret") and d.get("ip")):
+                why = '<span class="mut small">belum ada agen</span>'
+            elif v and v < INST_MIN_AGENT:
+                why = f'<a class="small" href="/settings?edit={quote(d["id"])}">agen v{v}: perbarui dulu</a>'
+            else:
+                why = ""
+            ready += not why
+            row.append(f'<label class="check wp-dev{" off" if why else ""}"><input type="checkbox" name="dev_{E(d["id"])}" value="1"'
+                       f'{" disabled" if why else ""}><span>{E(d["name"])} {why}</span></label>')
+        boxes.append(f'<fieldset class="wp-grp"><legend>{E(g)} <button type="button" class="lnk grpall">Centang semua</button></legend>'
+                     f'<div class="wp-devs">{"".join(row)}</div></fieldset>')
+    pick = "".join(f'<label class="check"><input type="radio" name="inst" value="{E(it["id"])}" data-name="{E(it["name"])}"'
+                   f'{" checked" if len(items) == 1 else ""}><span>{E(it["name"])} <span class="mut small">{fmt_bytes(it["size"])}</span></span></label>'
+                   for it in items)
+    if not items:
+        form = '<p class="mut small" style="margin:0">Unggah installer dulu di bagian atas.</p>'
+    else:
+        note = ("" if ready else f'<p class="small" style="color:var(--warn)">Belum ada komputer dengan agen versi {INST_MIN_AGENT}. '
+                'Klik <b>Perbarui agen</b> di Pengaturan → Komputer.</p>')
+        form = f"""<form method="post" action="/pasang/start" id="instform" data-confirm="" data-ok="Pasang" data-title="Pasang aplikasi?">{hidden(csrf)}
+<div class="wp-step"><h3><span>1</span>Installer</h3><div class="inst-pick">{pick}</div></div>
+<div class="wp-step"><h3><span>2</span>Komputer</h3>{"".join(boxes)}{note}</div>
+<div class="wp-foot"><p class="small mut">Maks. {INST_PARALLEL} komputer mengunduh bersamaan. Komputer yang mati dipasang otomatis saat dihidupkan.</p>
+<button class="btn primary" id="instgo" disabled data-busy="Memulai…">Pilih komputer dulu</button></div></form>"""
+    live = any(not job_done(j) for j in INSTALL["jobs"])
+    body = f"""<section class="card"><h2>Installer di server</h2>
+<p class="mut small" style="margin:0 0 12px">Cukup diunggah sekali. Komputer mengunduhnya dari panel lewat jaringan sekolah, lalu memasangnya
+tanpa jendela (senyap). Perintah senyap diisi otomatis sesuai jenis installer.</p>{upload}<div class="list">{lib_html}</div></section>
+<section class="card"><h2>Pasang ke komputer</h2>{form}</section>
+<section class="card"><h2>Status pemasangan</h2><div id="inststat"{' data-live="1"' if live else ''}>{pasang_status_html(csrf)}</div></section>"""
+    js = PASANG_JS.replace("MAXSIZE", str(INST_MAX)).replace("DAYS", str(INST_QUEUE_DAYS))
+    return shell(user, csrf, "/pasang", body, q, js)
 
 
 def layar_page(user, csrf, q):
@@ -4961,6 +5305,14 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, TypeError):
                 return self._send(404, "Tidak ditemukan")
             return self._send(200, data, "image/png" if w["ext"] == "png" else "image/jpeg", [("Cache-Control", "private, max-age=86400")])
+        m = re.fullmatch(r"/inst/([0-9a-f]{64})\.(exe|msi)", url.path)
+        if m:  # installer: diunduh agen komputer terdaftar di jaringan sekolah, atau admin
+            wu, _ = self.session()
+            dev_ips = {d.get("ip") for d in CFG.get("devices", []) if d.get("agent_secret")}
+            if not ((self.lan_direct() and self.client_address[0] in dev_ips) or (wu and is_admin(wu))):
+                return self._send(403, "Ditolak")
+            it = next((x for x in CFG.get("installers", []) if x["id"] == m.group(1) and x["ext"] == m.group(2)), None)
+            return self.send_installer(it)
         m = re.fullmatch(r"/agent/([A-Za-z0-9_-]{20,64})\.ps1", url.path)
         if m:  # unduh pemasang agen memakai token sementara (tanpa login, diambil dari komputer tujuan)
             ent = AGENT_TOKENS.get(m.group(1)) if self.lan_direct() else None
@@ -5006,6 +5358,14 @@ class Handler(BaseHTTPRequestHandler):
             if not is_admin(user):
                 return self.redirect("/")
             return self._send(200, servers_page(user, csrf, q))
+        if url.path == "/pasang":
+            if not is_admin(user):
+                return self.redirect("/")
+            return self._send(200, pasang_page(user, csrf, q))
+        if url.path == "/api/pasang":
+            if not is_admin(user):
+                return self._send(403, "", "text/plain")
+            return self._send(200, pasang_status_html(csrf))
         if url.path == "/layar":
             if not is_admin(user):
                 return self.redirect("/")
@@ -5063,6 +5423,8 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         if urlparse(self.path).path == "/wallpaper/upload":
             return self.do_wallpaper_upload(n)
+        if urlparse(self.path).path == "/pasang/upload":
+            return self.do_inst_upload(n)
         if n > 20_000:
             return self._send(413, "Terlalu besar")
         raw = self.rfile.read(n)
@@ -5100,6 +5462,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/login", [self.cookie_header("", 0)])
         if path == "/wake-group":
             return self.do_wake_group(form, user, ip)
+        if path.startswith("/pasang/"):
+            if not is_admin(user):
+                return self.back("/", "Khusus admin.", True)
+            return self.do_pasang(path, form, user, ip)
         if path == "/layar/words":
             if not is_admin(user):
                 return self.back("/", "Khusus admin.", True)
@@ -5880,6 +6246,166 @@ class Handler(BaseHTTPRequestHandler):
         small = " Ukurannya kecil, bisa tampak pecah di layar besar." if w and w < 1280 else ""
         return self.back("/wallpaper", f"{name} diunggah ({w}×{h}).{small}")
 
+    def send_installer(self, it):
+        try:
+            f = open(inst_path(it), "rb")
+        except (OSError, TypeError):
+            return self._send(404, "Tidak ditemukan")
+        with f:
+            size = os.fstat(f.fileno()).st_size
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(it['file'])}")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            try:
+                self.wfile.flush()
+                self.connection.sendfile(f)
+            except (BrokenPipeError, ConnectionResetError, socket.timeout):
+                self.close_connection = True
+
+    def do_inst_upload(self, n):
+        def reply(code, **d):
+            if code != 200:
+                self.close_connection = True  # sisa isi unggahan tidak dibaca
+            return self._send(code, json.dumps(d), "application/json")
+        user, tok = self.session()
+        if not user or not is_admin(user):
+            return reply(401, msg="Sesi habis, silakan login ulang.")
+        if not hmac.compare_digest(self.headers.get("X-CSRF", ""), csrf_for(tok)):
+            return reply(403, msg="Sesi kedaluwarsa, muat ulang halaman.")
+        name = os.path.basename(unquote(self.headers.get("X-File-Name", "")).replace("\\", "/"))
+        ext = os.path.splitext(name)[1].lower().lstrip(".")
+        if ext not in ("exe", "msi"):
+            return reply(400, msg="File harus .exe atau .msi.")
+        if n <= 0 or n > INST_MAX:
+            return reply(413, msg=f"Ukuran file tidak valid (maks. {fmt_bytes(INST_MAX)}).")
+        os.makedirs(INST_DIR, exist_ok=True)
+        free = shutil.disk_usage(INST_DIR).free
+        if free < n + 512 * 1024 ** 2:
+            return reply(507, msg=f"Ruang disk server kurang: sisa {fmt_bytes(free)}, perlu {fmt_bytes(n)}.")
+        tmp = os.path.join(INST_DIR, f"unggah-{secrets.token_hex(6)}.tmp")
+        h, head, left = hashlib.sha256(), bytearray(), n
+        try:
+            with open(tmp, "wb") as f:
+                while left:
+                    chunk = self.rfile.read(min(1 << 20, left))
+                    if not chunk:
+                        raise OSError("putus")
+                    f.write(chunk)
+                    h.update(chunk)
+                    left -= len(chunk)
+                    if len(head) < 8 << 20:
+                        head += chunk[:(8 << 20) - len(head)]
+        except OSError:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return reply(400, msg="Unggahan terputus.")
+        sha = h.hexdigest()
+        kind, args, sure = detect_installer(bytes(head), ext)
+        title = clean_text(os.path.splitext(name)[0])[:80] or "Installer"
+        with CFG_LOCK:
+            if any(x["id"] == sha for x in CFG.setdefault("installers", [])):
+                os.remove(tmp)
+                return reply(409, msg="Installer yang sama sudah ada di server.")
+            os.replace(tmp, os.path.join(INST_DIR, f"{sha}.{ext}"))
+            CFG["installers"].append({"id": sha, "ext": ext, "name": title, "file": clean_text(name)[:120], "size": n,
+                                      "kind": kind, "args": args, "sure": sure, "minutes": 30, "time": int(time.time()), "by": user})
+            save_config(CFG)
+        write_log(user, "installer-unggah", f"{title} ({fmt_bytes(n)})", self.client_ip())
+        msg = f"{title} diunggah ({fmt_bytes(n)}, {kind})."
+        if not sure:
+            msg += " Jenis installer tidak dikenali: periksa perintah senyapnya sebelum dipasang."
+        return reply(200, ok=True, go="/pasang?" + urlencode({"msg": msg, **({} if sure else {"err": "1"})}))
+
+    def do_pasang(self, path, form, user, ip):
+        if path == "/pasang/edit":
+            with CFG_LOCK:
+                it = next((x for x in CFG.get("installers", []) if x["id"] == form.get("id")), None)
+                if not it:
+                    return self.back("/pasang", "Installer tidak ditemukan.", True)
+                it["args"] = clean_text(form.get("args"))[:300]
+                try:
+                    it["minutes"] = max(5, min(180, int(form.get("minutes") or 30)))
+                except ValueError:
+                    pass
+                it["sure"] = True  # sudah diperiksa admin
+                save_config(CFG)
+            write_log(user, "installer-ubah", f"{it['name']}: {it['args']}", ip)
+            return self.back("/pasang", f"Perintah senyap {it['name']} disimpan.")
+        if path == "/pasang/delete":
+            with INST_LOCK:
+                used = any(j["inst"] == form.get("id") and not job_done(j) for j in INSTALL["jobs"])
+            if used:
+                return self.back("/pasang", "Installer masih dipakai pemasangan yang berjalan. Batalkan antreannya dulu.", True)
+            with CFG_LOCK:
+                it = next((x for x in CFG.get("installers", []) if x["id"] == form.get("id")), None)
+                if not it:
+                    return self.back("/pasang", "Installer tidak ditemukan.", True)
+                CFG["installers"].remove(it)
+                save_config(CFG)
+            try:
+                os.remove(inst_path(it))
+            except OSError:
+                pass
+            write_log(user, "installer-hapus", it["name"], ip)
+            return self.back("/pasang", f"{it['name']} dihapus dari server.")
+        if path == "/pasang/start":
+            it = next((x for x in CFG.get("installers", []) if x["id"] == form.get("inst")), None)
+            if not it:
+                return self.back("/pasang", "Pilih installer dulu.", True)
+            devs = [d for d in CFG.get("devices", []) if form.get(f"dev_{d['id']}") == "1" and d.get("agent_secret") and d.get("ip")]
+            if not devs:
+                return self.back("/pasang", "Pilih minimal satu komputer.", True)
+            now = int(time.time())
+            job = {"id": secrets.token_hex(8), "inst": it["id"], "ext": it["ext"], "size": it["size"], "name": it["name"],
+                   "args": it["args"], "minutes": int(it.get("minutes") or 30), "by": user, "time": now,
+                   "targets": {d["id"]: {"state": "antre", "msg": "", "t": now} for d in devs}}
+            with INST_LOCK:
+                INSTALL["jobs"].append(job)
+                done = [j for j in INSTALL["jobs"] if job_done(j)]
+                for j in done[:max(0, len(done) - 20)]:  # riwayat secukupnya
+                    INSTALL["jobs"].remove(j)
+                save_install()
+            INST_WAKE.set()
+            write_log(user, "pasang-mulai", f"{it['name']} → {len(devs)} komputer", ip)
+            return self.back("/pasang", f"{it['name']} mulai dipasang di {len(devs)} komputer.")
+        if path in ("/pasang/cancel", "/pasang/retry", "/pasang/forget"):
+            with INST_LOCK:
+                job = next((j for j in INSTALL["jobs"] if j["id"] == form.get("job")), None)
+                if not job:
+                    return self.back("/pasang", "Pemasangan tidak ditemukan.", True)
+                now, n = int(time.time()), 0
+                if path == "/pasang/forget":
+                    if not job_done(job):
+                        return self.back("/pasang", "Pemasangan masih berjalan.", True)
+                    INSTALL["jobs"].remove(job)
+                for t in job["targets"].values():
+                    if path == "/pasang/cancel" and t["state"] == "antre":
+                        t.update(state="batal", msg="dibatalkan", t=now)
+                        n += 1
+                    elif path == "/pasang/retry" and t["state"] in ("gagal", "batal"):
+                        t.update(state="antre", msg="", t=now, tries=0, pct=None)
+                        n += 1
+                if path == "/pasang/retry":
+                    job["time"], job["end"] = now, None
+                    it = next((x for x in CFG.get("installers", []) if x["id"] == job["inst"]), None)
+                    if not it:
+                        return self.back("/pasang", "Installer-nya sudah dihapus dari server.", True)
+                    job["args"], job["minutes"] = it["args"], int(it.get("minutes") or 30)  # pakai perintah terbaru
+                elif job_done(job) and not job.get("end"):
+                    job["end"] = now
+                save_install()
+            INST_WAKE.set()
+            if path == "/pasang/forget":
+                return self.back("/pasang", "Dihapus dari riwayat.")
+            write_log(user, "pasang-batal" if path == "/pasang/cancel" else "pasang-ulang", f"{job['name']} ({n} komputer)", ip)
+            return self.back("/pasang", f"{n} komputer dibatalkan." if path == "/pasang/cancel" else f"{n} komputer diulang.")
+        return self._send(404, page("Tidak ditemukan", "<p>Halaman tidak ada.</p>"))
+
     def do_discover_add(self, form, user, ip):
         r = next((x for x in DISCOVERY.get("found", []) if x["ip"] == form.get("ip")), None)
         if not r:
@@ -6180,6 +6706,8 @@ def main():
             print("aturan:", e, file=sys.stderr)
         load_vmstate()
         load_metrics()
+        load_install()
+        threading.Thread(target=install_loop, daemon=True).start()
         threading.Thread(target=term_reaper, daemon=True).start()
         threading.Thread(target=scanner_loop, daemon=True).start()
         threading.Thread(target=monitor_loop, daemon=True).start()
