@@ -203,6 +203,10 @@ Hanya satu penyalaan bergantian yang berjalan pada satu waktu (antar kategori ju
 membatalkan sisa antrean. Kartu komputer yang belum gilirannya tampil *Menunggu giliran…*. Pengguna biasa hanya
 menghidupkan komputer yang diizinkan untuknya.
 
+**Matikan semua** (tombol merah di kanan) mengirim perintah Matikan ke semua komputer beragen di kategori itu yang
+sedang menyala, sekaligus (tanpa jeda — mematikan tidak menimbulkan lonjakan). Tiap komputer menampilkan peringatan
+dan mati ±10 detik kemudian. Antrean Hidupkan semua untuk kategori yang sama dihentikan lebih dulu. Hasilnya di Aktivitas.
+
 ### Mematikan komputer dari panel
 
 WOL hanya bisa menyalakan. Untuk tombol **Matikan**, komputer Windows perlu dipasangi agen kecil

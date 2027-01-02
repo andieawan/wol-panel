@@ -2765,7 +2765,7 @@ button.pwr:focus-visible{outline:3px solid var(--acc);outline-offset:6px}
 .wp-mini{width:72px;aspect-ratio:16/10;border-radius:6px;background:var(--off-soft) center/cover no-repeat;flex:none}
 .devgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;align-items:start}
 .devgrid>.card{margin:0}
-.wbar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px}.wbar form{margin:0}.wbar .agt{margin-left:auto}
+.wbar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin:0 0 12px}.wbar form{margin:0}.wbar .agt,.wbar .off{margin-left:auto}.wbar .off+.agt{margin-left:0}
 .wbar.card{padding:10px 14px;justify-content:space-between;border-color:var(--warn);background:var(--warn-soft)}
 .wbar.card>span{flex:1 1 300px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px}.wbar svg{width:16px;height:16px}
 .htabs{justify-content:flex-start}.htabs a{flex:0 1 auto;display:inline-flex;align-items:center;gap:6px}
@@ -2966,7 +2966,7 @@ JS_STATUS = """
 """
 
 LOG_LABELS = {
-    "login": "Masuk ke panel", "login-admin-luar-ditolak": "Admin ditolak: masuk dari luar jaringan sekolah", "nyalakan": "Menyalakan", "nyalakan-semua": "Menghidupkan semua", "perbarui-agen-semua": "Memperbarui agen", "matikan": "Mematikan",
+    "login": "Masuk ke panel", "login-admin-luar-ditolak": "Admin ditolak: masuk dari luar jaringan sekolah", "nyalakan": "Menyalakan", "nyalakan-semua": "Menghidupkan semua", "matikan-semua": "Mematikan semua", "perbarui-agen-semua": "Memperbarui agen", "matikan": "Mematikan",
     "simpan-perangkat": "Menyimpan data komputer", "hapus-perangkat": "Menghapus komputer",
     "simpan-pengguna": "Menyimpan pengguna", "hapus-pengguna": "Menghapus pengguna",
     "ganti-password": "Mengganti password", "pengaturan-umum": "Mengubah pengaturan umum",
@@ -3179,14 +3179,25 @@ def agent_group_tool(csrf, group, devs):
             f'{hidden(csrf, group=group)}<button class="btn sm" data-busy="Memulai…">Perbarui agen ({len(old)})</button></form>')
 
 
+def shutdown_group_form(csrf, group, devs):
+    """Tombol Matikan semua untuk satu kategori (min. 2 komputer beragen)."""
+    if sum(1 for d in devs if d.get("agent_secret") and d.get("ip")) < 2:
+        return ""
+    msg = (f"Semua komputer di {group} yang menyala akan mati {SHUTDOWN_DELAY} detik setelah perintah sampai "
+           f"(muncul peringatan di layar). Pekerjaan yang belum disimpan bisa hilang.")
+    return (f'<form class="off" method="post" action="/shutdown-group" {confirm(msg, "Matikan semua", "Matikan semua " + group + "?")}>'
+            f'{hidden(csrf, group=group)}<button class="btn sm danger" data-busy="Mengirim…">{icon("power")}Matikan semua</button></form>')
+
+
 def wake_group_bar(csrf, group, devs, extra=""):
-    """Tombol Hidupkan semua untuk satu kategori di Beranda (min. 2 komputer), plus alat admin (extra)."""
+    """Tombol Hidupkan / Matikan semua untuk satu kategori di Beranda (min. 2 komputer), plus alat admin (extra)."""
     if len(devs) < 2:
         return f'<div class="wbar">{extra}</div>' if extra else ""
     gap = int(CFG.get("wake_gap", 10))
+    off = shutdown_group_form(csrf, group, devs)
     if WAKE_JOB.get("running"):
         if WAKE_JOB["group"] != group:
-            return f'<div class="wbar">{extra}</div>' if extra else ""
+            return f'<div class="wbar">{off}{extra}</div>' if off or extra else ""
         n = len(WAKE_JOB["ids"])
         eta = time.strftime("%H:%M", time.localtime(WAKE_JOB["start"] + (n - 1) * WAKE_JOB["gap"]))
         return (f'<div class="wbar card"><span>{icon("power")}<b>Menghidupkan {n} komputer</b> satu per satu, jeda {WAKE_JOB["gap"]} detik'
@@ -3197,7 +3208,7 @@ def wake_group_bar(csrf, group, devs, extra=""):
            f"Komputer yang sudah menyala dilewati.")
     return (f'<div class="wbar"><form method="post" action="/wake-group" {confirm(msg, "Hidupkan", "Hidupkan semua " + group + "?")}>'
             f'{hidden(csrf, group=group)}<button class="btn sm" data-busy="Mengecek…">{icon("power")}Hidupkan semua</button></form>'
-            f'<span class="mut small">bergantian, jeda {gap} detik</span>{extra}</div>')
+            f'<span class="mut small">bergantian, jeda {gap} detik</span>{off}{extra}</div>')
 
 
 def home_servers(csrf):
@@ -5006,6 +5017,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/login", [self.cookie_header("", 0)])
         if path == "/wake-group":
             return self.do_wake_group(form, user, ip)
+        if path == "/shutdown-group":
+            return self.do_shutdown_group(form, user, ip)
         if path == "/wake-group/stop":
             if WAKE_JOB.get("running") and (is_admin(user) or WAKE_JOB.get("by") == user):
                 WAKE_JOB["stop"] = True
@@ -5297,6 +5310,37 @@ class Handler(BaseHTTPRequestHandler):
         end = time.strftime("%H:%M", time.localtime(time.time() + (len(todo) - 1) * WAKE_JOB["gap"]))
         return self.back("/", f"Menghidupkan {len(todo)} komputer di {group} bergantian, jeda {WAKE_JOB['gap']} detik "
                               f"(selesai sekitar {end})." + (f" {len(devs) - len(todo)} yang sudah menyala dilewati." if len(todo) < len(devs) else ""))
+
+    def do_shutdown_group(self, form, user, ip):
+        group = form.get("group", "")
+        devs = [d for d in user_devices(user) if clean_group(d.get("group")) == group and d.get("agent_secret") and d.get("ip")]
+        if len(devs) < 2:
+            return self.back("/", "Kategori tidak dikenal.", True)
+        if WAKE_JOB.get("running") and WAKE_JOB.get("group") == group:
+            WAKE_JOB["stop"] = True  # jangan sampai komputer dihidupkan lagi oleh antrean Hidupkan semua
+        try:
+            st = all_status(devs)
+        except Exception:
+            st = {}
+        todo = [d for d in devs if st.get(d["id"]) is not False]  # yang mati dilewati; tidak pasti tetap dicoba
+        if not todo:
+            return self.back("/", f"Semua komputer di {group} sudah mati.")
+
+        def run():
+            def one(d):
+                try:
+                    agent_shutdown(d, user)
+                    WAKE_COOLDOWN["stop:" + d["id"]] = time.time()
+                    return None
+                except Exception as e:
+                    return f"{d['name']} ({agent_error(e)})"
+            with ThreadPoolExecutor(max_workers=min(8, len(todo))) as ex:
+                fails = [f for f in ex.map(one, todo) if f]
+            write_log(user, "matikan-semua", f"{group}: {len(todo) - len(fails)}/{len(todo)} komputer"
+                      + (f", gagal: {', '.join(fails)}" if fails else ""), ip)
+        threading.Thread(target=run, daemon=True).start()
+        return self.back("/", f"Perintah Matikan dikirim ke {len(todo)} komputer di {group}; mati dalam ±{SHUTDOWN_DELAY} detik. "
+                              "Hasilnya tercatat di Aktivitas.")
 
     def do_shutdown(self, form, user, ip):
         dev = next((d for d in CFG.get("devices", []) if d["id"] == form.get("id")), None)
