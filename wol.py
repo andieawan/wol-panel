@@ -2624,8 +2624,9 @@ svg.i{width:18px;height:18px;flex:none;stroke:currentColor;fill:none;stroke-widt
 .nav a[aria-current=page]{color:var(--fg);background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}
 .nav form{margin:0}
 @media (max-width:640px){.top{flex-wrap:nowrap;flex-direction:column;align-items:stretch;gap:4px;padding:0 0 8px}
-.top{position:relative}.nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(100px,1fr));gap:4px}
+.top{position:relative}.nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(72px,1fr));gap:4px}.nav a{padding:9px 4px;font-size:14px}
 .nav a{text-align:center;background:var(--off-soft)}.nav form{position:absolute;top:0;right:0}}
+@media (max-width:379px){.nav a{font-size:13px;padding:9px 2px}}
 @media (pointer:coarse){.nav a,.tabs a{min-height:44px;display:flex;align-items:center;justify-content:center}
 input,select{height:44px}
 details.more summary{min-height:44px}}
@@ -2633,7 +2634,7 @@ details.more summary{min-height:44px}}
 /* card & layout */
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px;box-shadow:var(--shadow)}
 .card>h2{margin-bottom:12px}
-.sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:22px 0 10px}
+.sec-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:22px 0 10px;flex-wrap:wrap}
 .sec-head:first-child{margin-top:4px}
 .sec-head h2{font-size:15px;color:var(--mut);font-weight:600}
 
@@ -2806,9 +2807,10 @@ background:var(--ok-soft);color:var(--fg);border:1px solid color-mix(in srgb,var
 
 /* tabs */
 .tabs{display:flex;gap:4px;background:var(--off-soft);padding:4px;border-radius:11px;margin-bottom:16px;overflow-x:auto}
+.subtabs{margin-bottom:20px}.sec-head h2{white-space:nowrap}
 .tabs a{flex:1;text-align:center;padding:8px 12px;border-radius:8px;text-decoration:none;color:var(--mut);font-weight:600;font-size:14px;white-space:nowrap}
 .tabs a[aria-current=page]{background:var(--card);color:var(--fg);box-shadow:var(--shadow),inset 0 0 0 1px var(--line)}
-@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}}
+@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}.subtabs{grid-template-columns:repeat(auto-fit,minmax(90px,1fr))}.subtabs a:last-child:nth-child(odd){grid-column:auto}}
 
 /* forms */
 label{display:block;font-size:13px;font-weight:600;color:var(--fg);margin-bottom:14px}
@@ -3020,21 +3022,30 @@ def flash(q):
 
 
 def shell(user, csrf, active, content, q, script=""):
-    links = [("/", "Beranda")]
+    links, sub = [("/", "Beranda")], []
     if is_admin(user):
-        links.append(("/apps", "Aplikasi"))
-        links.append(("/wallpaper", "Wallpaper"))
+        # menu digabung: Komputer = Aplikasi | Wallpaper | Layar, Server = Server | Log | Terminal
+        comp = [("/apps", "Aplikasi"), ("/wallpaper", "Wallpaper")]
         if any(dev_kind(d) == "lab" for d in CFG.get("devices", [])):
-            links.append(("/layar", "Layar"))
-        links.append(("/servers", "Server"))
+            comp.append(("/layar", "Layar"))
+        srv = [("/servers", "Server")]
         if CFG.get("vms"):
-            links.append(("/logs", "Log"))
+            srv.append(("/logs", "Log"))
         if any(v.get("terminal") for v in CFG.get("vms", [])):
-            links.append(("/terminal", "Terminal"))
+            srv.append(("/terminal", "Terminal"))
+        for label, grp in (("Komputer", comp), ("Server", srv)):
+            here = any(h == active for h, _ in grp)
+            links.append((active if here else grp[0][0], label))
+            if here and len(grp) > 1:
+                sub = grp
         links.append(("/settings", "Pengaturan"))
     if not is_admin(user):  # menu pengguna biasa masih lega: Akun tetap terlihat
         links.append(("/account", "Akun"))
     nav = "".join(f'<a href="{h}"{" aria-current=page" if h == active else ""}>{t}</a>' for h, t in links)
+    if sub:
+        content = ('<nav class="tabs subtabs" aria-label="Sub-menu">'
+                   + "".join(f'<a href="{h}"{" aria-current=page" if h == active else ""}>{t}</a>' for h, t in sub)
+                   + "</nav>" + content)
     acc = ' aria-current="page"' if active == "/account" else ""
     return page("WOL Panel", f"""<header class="top">
 <div class="brand"><a href="/" class="logo" aria-label="Beranda">{icon('power')}</a><span><a href="/" class="bname"><b>WOL Panel</b></a>
@@ -3478,7 +3489,7 @@ def settings_devices(user, csrf, q, kind="desktop"):
 <div class="acts"><a class="btn sm" href="{tabq}">Selesai</a>{remove}</div></section>"""
 
     # ---- daftar komputer
-    rows = []
+    rows, rgroups, routdated = [], {}, {}
     for d in by_name(CFG["devices"]):
         if dev_kind(d) != kind:
             continue
@@ -3488,13 +3499,24 @@ def settings_devices(user, csrf, q, kind="desktop"):
         upd = (f'<form method="post" action="/devices/agent-update">{hidden(csrf, id=d["id"])}'
                f'<button class="btn sm primary" data-busy="Memperbarui…">Perbarui agen</button></form>'
                if v and MIN_UPDATABLE <= v < template_version() else "")
+        g = clean_group(d.get("group"))
+        rgroups.setdefault(g, []).append(len(rows))
+        routdated[g] = routdated.get(g, 0) + bool(upd)
         rows.append(f"""<div class="row"><div class="row-main"><b>{E(d['name'])}</b>{tag}
 <div class="meta"><span>{E(clean_group(d.get('group')))}</span><span>{E(d['ip'] + '/' + str(d.get('prefix') or 24)) if d.get('ip') else 'IP belum diisi'}</span><span class="mono">{E(d['mac'])}</span></div></div>
 <div class="acts"><a class="btn sm" href="/settings?edit={quote(d['id'])}#form-dev">Ubah</a>
 <form method="post" action="/devices/test">{hidden(csrf, id=d['id'])}<button class="btn sm" data-busy="Mengetes…" title="Cek ARP, ping, port, dan agen">Tes</button></form>
 {upd}<form method="post" action="/devices/agent">{hidden(csrf, id=d['id'])}<button class="btn sm" title="Pasang / pasang ulang agen di komputer ini">{'Pasang ulang' if has_agent else 'Pasang agen'}</button></form>
 {del_form('/devices/delete', csrf, d['name'] + ' akan dihapus dari panel. Data di komputer itu tidak terpengaruh.', 'Hapus ' + d['name'] + '?', id=d['id'])}</div></div>""")
-    listing = (f'<div class="card"><div class="list">{"".join(rows)}</div></div>' if rows else
+    if len(rgroups) > 1:  # dikelompokkan per kategori, bisa dibuka-tutup (sama seperti menu Aplikasi)
+        inner = "".join(
+            f'<details class="dgrp"><summary><b>{E(g)}</b><span class="mut small">{len(rgroups[g])} komputer'
+            + (f' · <span class="tag warn">{routdated[g]} agen perlu diperbarui</span>' if routdated[g] else "")
+            + f'</span></summary><div class="list">{"".join(rows[i] for i in rgroups[g])}</div></details>'
+            for g in keep_group_order(rgroups))
+    else:
+        inner = f'<div class="list">{"".join(rows)}</div>'
+    listing = (f'<div class="card">{inner}</div>' if rows else
                f'<div class="card empty">{icon("monitor")}<p class="small" style="margin:8px 0 0">Belum ada {KINDS[kind].lower()}. '
                f'Tambahkan lewat skrip, cari di jaringan, atau tambah manual di bawah.</p></div>')
 
@@ -4543,6 +4565,7 @@ SCREEN_MIN_VERSION = 12
 SCREEN_CACHE = {}     # id komputer -> (waktu, hasil); beberapa penonton berbagi satu permintaan ke agen
 SCREEN_LOCKS = {}
 SCREEN_LOCK = threading.Lock()
+LAYAR_LOGGED = {}     # pengguna -> waktu pembukaan halaman Layar terakhir yang dicatat
 
 
 def screen_of(dev, user):
@@ -4615,7 +4638,7 @@ def layar_page(user, csrf, q):
     note = (f'<p class="mut small">{old} komputer masih memakai agen lama — klik <b>Perbarui agen</b> di Beranda agar layarnya tampil.</p>' if old else "")
     body = f"""<div class="sec-head"><h2>Layar komputer lab</h2></div>
 <p class="mut small" style="margin-top:-4px">Cuplikan layar diperbarui beberapa detik sekali, hanya selama halaman ini dibuka. Klik sebuah layar untuk memperbesar.
-Komputer hanya memotret layarnya saat diminta dari halaman ini; tiap pembukaan halaman tercatat di Aktivitas.</p>{note}
+Komputer hanya memotret layarnya saat diminta dari halaman ini; pembukaan halaman tercatat di Aktivitas.</p>{note}
 {"".join(secs) or '<div class="card empty"><p class="small" style="margin:0">Belum ada komputer lab.</p></div>'}
 <dialog id="scrbig" class="scrbig"><div class="scrbig-head"><h2></h2><span class="scr-u mut small"></span>
 <button type="button" class="btn sm" data-close>Tutup</button></div>
@@ -4929,7 +4952,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/layar":
             if not is_admin(user):
                 return self.redirect("/")
-            write_log(user, "lihat-layar", "komputer lab", self.client_ip())
+            if time.time() - LAYAR_LOGGED.get(user, 0) > 1800:  # cukup sekali per 30 menit, agar Aktivitas tidak penuh
+                LAYAR_LOGGED[user] = time.time()
+                write_log(user, "lihat-layar", "komputer lab", self.client_ip())
             return self._send(200, layar_page(user, csrf, q))
         if url.path == "/api/screen":
             dev = next((d for d in CFG.get("devices", []) if d["id"] == (q.get("id") or [""])[0] and dev_kind(d) == "lab"), None)

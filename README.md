@@ -170,7 +170,13 @@ perlu dihapus manual.
 otomatis mengganti nama akun dengan `*` (`Roblox Player for *`), jadi aturan berlaku di semua akun dan komputer.
 Aturan lama yang terlanjur memuat nama akun diubah otomatis (tercatat di Aktivitas).
 
-### Wallpaper (menu Wallpaper)
+### Susunan menu
+
+Menu admin: **Beranda · Komputer · Server · Pengaturan**. *Komputer* berisi sub-menu Aplikasi, Wallpaper, dan Layar;
+*Server* berisi Server, Log, dan Terminal (alamat lama `/apps`, `/wallpaper`, `/layar`, `/logs`, `/terminal` tetap
+berlaku). Daftar komputer di Pengaturan dan di Aplikasi dikelompokkan per kategori dan bisa dibuka-tutup.
+
+### Wallpaper (menu Komputer → Wallpaper)
 
 1. **Unggah gambar** JPG/PNG (maks. 16 MB, sebaiknya seukuran layar, mis. 1920×1080). Gambar tersimpan di
    `/opt/wol-panel/wallpapers/` sebagai pustaka.
@@ -259,7 +265,7 @@ Pembaruan **tidak berjalan sendiri**; agen hanya diperbarui saat tombolnya dikli
 Agen versi 1–3 belum punya kemampuan ini, sehingga perlu **dipasang ulang sekali** (tombol **Pasang ulang**).
 Panel menandainya dengan *pasang ulang sekali*.
 
-### Pemindai aplikasi (menu Aplikasi)
+### Pemindai aplikasi (menu Komputer → Aplikasi)
 
 Agen yang sama juga memindai aplikasi yang terpasang di komputer. Yang dibaca:
 - aplikasi untuk semua pengguna,
@@ -409,7 +415,7 @@ hanya ringkasan, bukan isi backup.
 Tombol **Kirim notifikasi tes** memastikan sambungannya. Di Backup Master isi `BM_TELEGRAM_TOKEN`, `BM_TELEGRAM_CHAT`,
 `BM_API_KUNCI`, dan `BM_API_IP` (IP panel).
 
-### Layar komputer lab (menu Layar)
+### Layar komputer lab (menu Komputer → Layar)
 
 Menu **Layar** (admin) menampilkan cuplikan layar semua **komputer lab** berjajar per kategori, diperbarui beberapa detik
 sekali selama halaman dibuka; klik satu layar untuk memperbesar. Tiap kartu menunjukkan akun yang login, atau status
@@ -429,7 +435,7 @@ pemantau panel (halaman Server menyegarkan angkanya tiap 30 detik selama dilihat
 Datanya dari perintah `wol-update metrics` (hanya membaca `/proc` dan `df`), jadi VM perlu **wol-update versi 11** —
 klik **Perbarui wol-update** di kartu VM. Di container LXC Proxmox angkanya mengikuti batas container (lxcfs).
 
-### Log server (menu Log)
+### Log server (menu Server → Log)
 
 Menu **Log** (admin) menampilkan bagian akhir log tiap VM tanpa membuka Terminal: pilih server, jenis log, dan jumlah baris
 (100–2000). Baris error/peringatan diberi warna merah; ada saringan teks, tombol *Hanya error*, dan muat ulang tiap 15 detik.
@@ -446,7 +452,7 @@ Menu **Log** (admin) menampilkan bagian akhir log tiap VM tanpa membuka Terminal
 
 Hanya-baca: daftar log ditentukan `wol-update logs` di VM (versi 10), panel tidak bisa menyebut berkas lain.
 
-### Terminal web (menu Terminal)
+### Terminal web (menu Server → Terminal)
 
 Terminal web adalah shell root ke VM langsung dari browser, jadi tidak perlu PuTTY. Karena aksesnya sangat besar,
 terminal dibatasi ketat:
