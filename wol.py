@@ -790,6 +790,44 @@ def scan_all(user="otomatis", only_due=False):
             print("pindai gagal", dev["id"], e, file=sys.stderr)
 
 
+BOOT_SEEN = {}      # id komputer -> menyala saat dicek terakhir (True/False)
+BOOT_PENDING = {}   # id komputer -> waktu terdeteksi baru menyala, menunggu agen siap
+BOOT_RUNNING = threading.Event()
+
+
+def boot_scans():
+    """Pindai komputer yang baru menyala (sebelumnya mati), tanpa menunggu jadwal pindai."""
+    devs = [d for d in CFG.get("devices", []) if d.get("agent_secret") and d.get("ip")]
+    st = all_status(devs)
+    now = time.time()
+    for d in devs:
+        on, was = st.get(d["id"]) is True, BOOT_SEEN.get(d["id"])
+        BOOT_SEEN[d["id"]] = on
+        if on and was is False:  # panel baru mulai (belum tahu sebelumnya) tidak dihitung
+            BOOT_PENDING[d["id"]] = now
+        elif not on:
+            BOOT_PENDING.pop(d["id"], None)
+    if not CFG.get("scan_on_boot", True) or BOOT_RUNNING.is_set():
+        return
+    ready = []
+    for did, t0 in list(BOOT_PENDING.items()):
+        d = next((x for x in devs if x["id"] == did), None)
+        if not d or now - t0 > 900:  # agen tidak kunjung siap dalam 15 menit: lupakan
+            BOOT_PENDING.pop(did, None)
+        elif did not in SCAN_BUSY and agent_ping(d)[0]:
+            BOOT_PENDING.pop(did, None)
+            ready.append(d)
+    if ready:
+        def run():
+            try:
+                with ThreadPoolExecutor(max_workers=min(4, len(ready))) as ex:
+                    list(ex.map(lambda d: scan_device(d, "otomatis"), ready))
+            finally:
+                BOOT_RUNNING.clear()
+        BOOT_RUNNING.set()
+        threading.Thread(target=run, daemon=True).start()
+
+
 def scanner_loop():
     while True:
         time.sleep(60)
@@ -801,6 +839,10 @@ def scanner_loop():
             check_all_vms()
         except Exception as e:
             print("cek VM:", e, file=sys.stderr)
+        try:
+            boot_scans()
+        except Exception as e:
+            print("pindai saat menyala:", e, file=sys.stderr)
         try:
             if int(CFG.get("scan_minutes", 60)) > 0:
                 scan_all(only_due=True)
@@ -4025,7 +4067,9 @@ Aplikasi sistem (Windows, driver, .NET, Visual C++, Office, Edge) tidak pernah d
 di-uninstall manual. <b>Hapus otomatis</b> juga memblokir aplikasi yang gagal dihapus. Butuh agen versi 11.</p></form>"""
     interval = f"""<form method="post" action="/apps/interval" class="inline" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--line)">{hidden(csrf)}
 <label style="flex:0 1 260px">Pindai otomatis setiap (menit)<input name="minutes" type="number" min="0" max="1440" value="{int(CFG.get('scan_minutes', 60))}"></label>
-<button class="btn">Simpan</button></form><p class="mut small" style="margin:6px 0 0">0 = hanya saat tombol Pindai diklik.</p>"""
+<label class="check" style="flex:0 1 auto;align-self:center"><input type="checkbox" name="boot" value="1"{" checked" if CFG.get("scan_on_boot", True) else ""}> Pindai juga setiap komputer baru menyala</label>
+<button class="btn">Simpan</button></form><p class="mut small" style="margin:6px 0 0">0 = tanpa jadwal (hanya saat tombol Pindai diklik{" dan saat komputer baru menyala" if CFG.get("scan_on_boot", True) else ""}).
+Komputer yang baru menyala dipindai sekitar 1–2 menit setelah agennya siap.</p>"""
 
     body = f"""<div class="sec-head"><h2>Cocok dengan aturan</h2>
 <form method="post" action="/apps/scan">{hidden(csrf, dev='semua')}<button class="btn sm" data-busy="Memulai…">Pindai semua sekarang</button></form></div>
@@ -5593,8 +5637,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.back("/apps", "Isi 0–1440 menit.", True)
         CFG["scan_minutes"] = m
+        CFG["scan_on_boot"] = form.get("boot") == "1"
         save_config(CFG)
-        return self.back("/apps", "Pemindaian otomatis dimatikan." if m == 0 else f"Komputer dipindai otomatis setiap {m} menit saat menyala.")
+        boot = " dan setiap baru menyala" if CFG["scan_on_boot"] else ""
+        return self.back("/apps", (f"Jadwal pindai dimatikan{'; komputer tetap dipindai setiap baru menyala' if boot else ''}." if m == 0
+                                  else f"Komputer dipindai otomatis setiap {m} menit{boot}."))
 
     def do_agent(self, form, user, ip):
         dev = next((d for d in CFG["devices"] if d["id"] == form.get("id")), None)
