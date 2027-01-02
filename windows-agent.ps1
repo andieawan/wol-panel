@@ -28,7 +28,7 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 11
+$AgentVersion = 12
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
 $script:By = ''
@@ -212,6 +212,74 @@ function Get-Apps {
         }
     } catch {}
     return $list
+}
+
+# ---------------------------------------------------------------- cuplikan layar (menu Layar di panel)
+# Layar hanya bisa diambil dari sesi pengguna, bukan dari agen (SYSTEM). Tugas terjadwal "WOL Panel Layar" menjalankan
+# layar.ps1 di sesi tiap pengguna yang login; skrip itu hanya memotret bila panel memintanya (file 'minta' baru disentuh).
+$ScrDir = Join-Path $env:ProgramData 'WOLPanelLayar'
+$ScrVer = '1'
+
+function Install-ScreenHelper {
+    if (-not (Test-Path -LiteralPath $ScrDir)) { New-Item -ItemType Directory -Path $ScrDir -Force | Out-Null }
+    $script = Join-Path $ScrDir 'layar.ps1'
+    $cur = if (Test-Path -LiteralPath $script) { Get-Content -LiteralPath $script -TotalCount 1 } else { '' }
+    if ($cur -ne "# layar v$ScrVer") {
+        Set-Content -LiteralPath $script -Encoding UTF8 -Value @(
+            "# layar v$ScrVer",
+            '$m = New-Object Threading.Mutex($false, "Local\WOLPanelLayar"); if (-not $m.WaitOne(0)) { exit }',
+            'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
+            'Add-Type -TypeDefinition ''using System.Runtime.InteropServices; public class WolDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }''',
+            '[void][WolDpi]::SetProcessDPIAware()',
+            '$dir = Split-Path -Parent $MyInvocation.MyCommand.Path',
+            '$name = "layar-" + (Get-Process -Id $PID).SessionId + "-" + $env:USERNAME',
+            '$enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }',
+            '$ep = New-Object Drawing.Imaging.EncoderParameters 1',
+            '$ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]55)',
+            'while ($true) {',
+            '  $t = (Get-Item -LiteralPath (Join-Path $dir "minta") -ErrorAction SilentlyContinue).LastWriteTimeUtc',
+            '  if (-not $t -or ([DateTime]::UtcNow - $t).TotalSeconds -gt 30) { Start-Sleep -Seconds 1; continue }',
+            '  $state = "ok"',
+            '  try {',
+            '    $b = [Windows.Forms.SystemInformation]::VirtualScreen',
+            '    $bmp = New-Object Drawing.Bitmap $b.Width, $b.Height',
+            '    $g = [Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size); $g.Dispose()',
+            '    $w = [Math]::Min(1280, $b.Width); $h = [int]($b.Height * $w / $b.Width)',
+            '    $sm = New-Object Drawing.Bitmap $bmp, $w, $h; $bmp.Dispose()',
+            '    $tmp = Join-Path $dir "$name.tmp"; $sm.Save($tmp, $enc, $ep); $sm.Dispose()',
+            '    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "$name.jpg") -Force',
+            '  } catch { $state = "terkunci" }',
+            '  Set-Content -LiteralPath (Join-Path $dir "$name.txt") -Value "$env:USERNAME|$state"',
+            '  Start-Sleep -Milliseconds 1500',
+            '}')
+    }
+    $task = Get-ScheduledTask -TaskName 'WOL Panel Layar' -ErrorAction SilentlyContinue
+    if (-not $task) {
+        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+        $prn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName 'WOL Panel Layar' -Action $act -Principal $prn -Settings $set -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
+    }
+    $running = @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*WOLPanelLayar*layar.ps1*' })
+    if (-not $running) { try { Start-ScheduledTask -TaskName 'WOL Panel Layar' } catch {} }
+}
+
+function Get-Screen {
+    Install-ScreenHelper
+    $req = Join-Path $ScrDir 'minta'
+    Set-Content -LiteralPath $req -Value ([DateTime]::UtcNow.ToString('o'))
+    $users = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue).Count
+    if (-not $users) { return @{ ok = $true; state = 'login'; msg = 'Belum ada pengguna yang login.' } }
+    # status terbaru dari sesi mana pun (file .txt ditulis tiap kali memotret / gagal karena layar terkunci)
+    $t = Get-ChildItem -LiteralPath $ScrDir -Filter 'layar-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    if (-not $t -or ([DateTime]::UtcNow - $t.LastWriteTimeUtc).TotalSeconds -gt 20) { return @{ ok = $true; state = 'tunggu'; msg = 'Menunggu cuplikan pertama…' } }
+    $user, $state = "$(Get-Content -LiteralPath $t.FullName -TotalCount 1 -ErrorAction SilentlyContinue)" -split '\|', 2
+    if ($state -eq 'terkunci') { return @{ ok = $true; state = 'terkunci'; user = $user; msg = 'Layar terkunci.' } }
+    $f = Get-Item -LiteralPath ($t.FullName -replace '\.txt$', '.jpg') -ErrorAction SilentlyContinue
+    $age = if ($f) { [int]([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds } else { -1 }
+    if (-not $f -or $age -gt 20) { return @{ ok = $true; state = 'tunggu'; user = $user; msg = 'Menunggu cuplikan pertama…' } }
+    return @{ ok = $true; state = $(if ($state) { $state } else { 'ok' }); user = $user; age = $age
+              img = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)) }
 }
 
 # ---------------------------------------------------------------- blokir aplikasi (tidak bisa dijalankan)
@@ -707,6 +775,9 @@ function Handle($ctx) {
                 try { $osdate = (Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).InstallDate.ToString('yyyyMMdd') } catch {}
                 Write-Log "Pindai aplikasi: $($apps.Count) ditemukan"
                 Send-Json $ctx 200 @{ ok = $true; version = $AgentVersion; osdate = $osdate; apps = @($apps) }
+            }
+            'screen' {
+                Send-Json $ctx 200 (Get-Screen)
             }
             'block' {
                 $r = Sync-Blocks @($c.apps)

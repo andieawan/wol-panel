@@ -405,6 +405,18 @@ hanya ringkasan, bukan isi backup.
 Tombol **Kirim notifikasi tes** memastikan sambungannya. Di Backup Master isi `BM_TELEGRAM_TOKEN`, `BM_TELEGRAM_CHAT`,
 `BM_API_KUNCI`, dan `BM_API_IP` (IP panel).
 
+### Layar komputer lab (menu Layar)
+
+Menu **Layar** (admin) menampilkan cuplikan layar semua **komputer lab** berjajar per kategori, diperbarui beberapa detik
+sekali selama halaman dibuka; klik satu layar untuk memperbesar. Tiap kartu menunjukkan akun yang login, atau status
+*Layar terkunci*, *Belum ada yang login*, *Mati*, *Agen lama*. Komputer desktop/kantor tidak ikut.
+
+Cara kerja: agen (SYSTEM) tidak bisa melihat layar, jadi agen v12 memasang tugas terjadwal **WOL Panel Layar** yang
+menjalankan `C:\ProgramData\WOLPanelLayar\layar.ps1` di sesi tiap pengguna yang login. Skrip itu hanya memotret
+ketika panel memintanya (30 detik terakhir), memperkecil gambar ke lebar maks. 1280 px (JPEG), lalu agen
+mengirimkannya ke panel lewat perintah bertanda tangan. Tidak ada rekaman yang disimpan di panel; tiap pembukaan
+halaman Layar tercatat di Aktivitas. Sebaiknya siswa diberi tahu bahwa layar lab bisa dipantau.
+
 ### Kinerja server (menu Server)
 
 Kartu tiap VM menampilkan **CPU, RAM, disk /, beban (load) dan kecepatan jaringan**, diperbarui tiap menit oleh

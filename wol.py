@@ -2634,6 +2634,17 @@ a.tag{text-decoration:none}
 pre.log{background:#0d1117;color:#d1d9e0;font:12px/1.5 ui-monospace,Consolas,monospace;padding:12px;border-radius:9px;
 max-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin:0}
 .joblog{margin:0}
+.scrgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:18px}
+.scr{all:unset;cursor:pointer;display:grid;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;box-shadow:var(--shadow)}
+.scr:focus-visible{outline:2px solid var(--acc);outline-offset:2px}.scr:hover{border-color:var(--acc)}
+.scr-img{position:relative;display:grid;place-items:center;aspect-ratio:16/9;background:var(--off-soft);border-radius:8px;overflow:hidden}
+.scr-img img{width:100%;height:100%;object-fit:contain;background:#000}.scr-img img[hidden]{display:none}
+.scr-st{position:absolute;font-size:13px;color:var(--mut);text-align:center;padding:0 10px}.scr-img img:not([hidden])+.scr-st:empty{display:none}
+.scr-cap{display:flex;justify-content:space-between;gap:8px;font-size:14px;min-width:0}.scr-cap .scr-u{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.scr[data-state=mati]{opacity:.55}
+.scrbig{width:min(1200px,96vw);max-width:none;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg)}
+.scrbig::backdrop{background:rgba(0,0,0,.6)}.scrbig-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}.scrbig-head h2{margin:0;font-size:17px}
+.scrbig-head .btn{margin-left:auto}.scrbig .scr-img{aspect-ratio:auto;min-height:40vh}.scrbig .scr-img img{max-height:80vh}
 .rmode{gap:6px;flex-wrap:nowrap}.rmode select{width:auto;padding:6px 8px;font-size:13px}
 .perf{border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:grid;gap:8px}.perf.stale{opacity:.6}
 .meters{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
@@ -2917,7 +2928,7 @@ LOG_LABELS = {
     "token-agen": "Membuat perintah pasang agen", "unduh-agen": "Pemasang agen diunduh",
     "lepas-agen": "Melepas agen", "ip-berubah": "IP berubah, diperbarui otomatis",
     "pindai": "Memindai aplikasi", "uninstall": "Uninstall", "uninstall-gagal": "Uninstall gagal",
-    "hapus-otomatis": "Hapus otomatis", "hapus-otomatis-gagal": "Hapus otomatis gagal", "blokir-aplikasi": "Blokir aplikasi",
+    "hapus-otomatis": "Hapus otomatis", "hapus-otomatis-gagal": "Hapus otomatis gagal", "blokir-aplikasi": "Blokir aplikasi", "lihat-layar": "Membuka Layar",
     "aturan-aplikasi": "Mengubah aturan aplikasi", "perbarui-agen": "Memperbarui agen",
     "terminal": "Membuka terminal", "terminal-izin": "Mengizinkan terminal", "cek-agen": "Cek agen server", "terminal-cabut": "Mencabut izin terminal",
     "terminal-gagal": "Gagal membuka kunci terminal", "terminal-buka-kunci": "Membuka kunci terminal",
@@ -2968,6 +2979,8 @@ def shell(user, csrf, active, content, q, script=""):
     if is_admin(user):
         links.append(("/apps", "Aplikasi"))
         links.append(("/wallpaper", "Wallpaper"))
+        if any(dev_kind(d) == "lab" for d in CFG.get("devices", [])):
+            links.append(("/layar", "Layar"))
         links.append(("/servers", "Server"))
         if CFG.get("vms"):
             links.append(("/logs", "Log"))
@@ -4452,6 +4465,91 @@ def vm_logs(vm, kind, n):
     return r.stdout, None
 
 
+# ------------------------------------------------------- cuplikan layar komputer lab (menu Layar)
+SCREEN_MIN_VERSION = 12
+SCREEN_CACHE = {}     # id komputer -> (waktu, hasil); beberapa penonton berbagi satu permintaan ke agen
+SCREEN_LOCKS = {}
+SCREEN_LOCK = threading.Lock()
+
+
+def screen_of(dev, user):
+    """Cuplikan layar terbaru satu komputer lab: {"state": ok|login|tunggu|terkunci|mati|lama|agen|galat, ...}."""
+    if not dev.get("agent_secret"):
+        return {"state": "agen", "msg": "Belum dipasangi agen."}
+    if int(dev.get("agent_version") or 0) < SCREEN_MIN_VERSION:
+        return {"state": "lama", "msg": f"Perbarui agen ke versi {SCREEN_MIN_VERSION}."}
+    with SCREEN_LOCK:
+        lk = SCREEN_LOCKS.setdefault(dev["id"], threading.Lock())
+    with lk:
+        hit = SCREEN_CACHE.get(dev["id"])
+        if hit and time.time() - hit[0] < 1.5:
+            return hit[1]
+        if not is_online_cached(dev):
+            res = {"state": "mati", "msg": "Komputer mati / tidak terjangkau."}
+        else:
+            try:
+                r = agent_cmd(dev, user, {"action": "screen"}, timeout=10)
+                res = {k: r.get(k) for k in ("state", "user", "msg", "age", "img") if r.get(k) is not None}
+                res.setdefault("state", "galat")
+            except Exception as e:
+                res = {"state": "galat", "msg": agent_error(e)}
+        SCREEN_CACHE[dev["id"]] = (time.time(), res)
+        return res
+
+
+LAYAR_JS = r"""(function(){
+var tiles=[].slice.call(document.querySelectorAll('.scr')),big=document.getElementById('scrbig'),bigId=null;
+var TXT={login:'Belum ada yang login',tunggu:'Menyiapkan…',terkunci:'Layar terkunci',mati:'Mati',lama:'Agen lama',agen:'Tanpa agen',galat:'Gagal'};
+function show(t,r){var img=t.querySelector('img'),st=t.querySelector('.scr-st'),u=t.querySelector('.scr-u');
+ t.dataset.state=r.state;u.textContent=r.user||'';
+ if(r.img){img.src='data:image/jpeg;base64,'+r.img;img.hidden=false;st.textContent='';}
+ else{if(r.state!=='tunggu')img.hidden=true;st.textContent=(TXT[r.state]||r.state)+(r.msg&&r.state!=='mati'?' — '+r.msg:'');}}
+async function get(id){var r=await fetch('/api/screen?id='+encodeURIComponent(id),{cache:'no-store'});
+ if(r.status===401){location='/login';throw 0}return r.json()}
+var i=0;
+async function worker(){while(true){
+ if(document.hidden||!tiles.length){await new Promise(function(f){setTimeout(f,1000)});continue}
+ var t=tiles[i++%tiles.length];
+ if(t.dataset.state==='mati'&&Date.now()-(+t.dataset.at||0)<30000){await new Promise(function(f){setTimeout(f,50)});continue}
+ try{show(t,await get(t.dataset.id));t.dataset.at=Date.now()}catch(e){}
+ await new Promise(function(f){setTimeout(f,Math.max(150,4000/tiles.length))});}}
+for(var k=0;k<Math.min(4,tiles.length);k++)worker();
+async function bigLoop(){while(bigId){if(!document.hidden){try{var r=await get(bigId);
+ var im=big.querySelector('img');if(r.img){im.src='data:image/jpeg;base64,'+r.img;im.hidden=false}
+ big.querySelector('.scr-st').textContent=r.img?'':(TXT[r.state]||r.state);
+ big.querySelector('.scr-u').textContent=r.user?'Login: '+r.user:'';}catch(e){}}
+ await new Promise(function(f){setTimeout(f,1500)})}}
+tiles.forEach(function(t){t.onclick=function(){bigId=t.dataset.id;big.querySelector('h2').textContent=t.dataset.name;
+ var im=big.querySelector('img'),ti=t.querySelector('img');im.src=ti.src;im.hidden=ti.hidden;big.showModal();bigLoop()}});
+big.addEventListener('close',function(){bigId=null});
+big.querySelector('[data-close]').onclick=function(){big.close()};
+})();"""
+
+
+def layar_page(user, csrf, q):
+    labs = by_name([d for d in CFG.get("devices", []) if dev_kind(d) == "lab"])
+    groups = {}
+    for d in labs:
+        groups.setdefault(clean_group(d.get("group")), []).append(d)
+    secs = []
+    for g in keep_group_order(groups):
+        tiles = "".join(
+            f'<button type="button" class="scr" data-id="{E(d["id"])}" data-name="{E(d["name"])}" data-state="checking">'
+            f'<span class="scr-img"><img alt="Layar {E(d["name"])}" hidden><span class="scr-st">Memuat…</span></span>'
+            f'<span class="scr-cap"><b>{E(d["name"])}</b><span class="scr-u mut small"></span></span></button>' for d in groups[g])
+        secs.append(f'<div class="sec-head"><h2>{E(g)}</h2><span class="mut small">{len(groups[g])} komputer</span></div><div class="scrgrid">{tiles}</div>')
+    old = sum(1 for d in labs if d.get("agent_secret") and int(d.get("agent_version") or 0) < SCREEN_MIN_VERSION)
+    note = (f'<p class="mut small">{old} komputer masih memakai agen lama — klik <b>Perbarui agen</b> di Beranda agar layarnya tampil.</p>' if old else "")
+    body = f"""<div class="sec-head"><h2>Layar komputer lab</h2></div>
+<p class="mut small" style="margin-top:-4px">Cuplikan layar diperbarui beberapa detik sekali, hanya selama halaman ini dibuka. Klik sebuah layar untuk memperbesar.
+Komputer hanya memotret layarnya saat diminta dari halaman ini; tiap pembukaan halaman tercatat di Aktivitas.</p>{note}
+{"".join(secs) or '<div class="card empty"><p class="small" style="margin:0">Belum ada komputer lab.</p></div>'}
+<dialog id="scrbig" class="scrbig"><div class="scrbig-head"><h2></h2><span class="scr-u mut small"></span>
+<button type="button" class="btn sm" data-close>Tutup</button></div>
+<div class="scr-img"><img alt="Layar diperbesar" hidden><span class="scr-st">Memuat…</span></div></dialog>"""
+    return shell(user, csrf, "/layar", body, q, LAYAR_JS)
+
+
 def logs_page(user, csrf, q):
     vms = CFG.get("vms", [])
     vid = q.get("vm", [vms[0]["id"] if vms else ""])[0]
@@ -4640,7 +4738,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+                         "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
         for k, v in (extra or []):
             self.send_header(k, v)
         self.end_headers()
@@ -4755,6 +4853,16 @@ class Handler(BaseHTTPRequestHandler):
             if not is_admin(user):
                 return self.redirect("/")
             return self._send(200, servers_page(user, csrf, q))
+        if url.path == "/layar":
+            if not is_admin(user):
+                return self.redirect("/")
+            write_log(user, "lihat-layar", "komputer lab", self.client_ip())
+            return self._send(200, layar_page(user, csrf, q))
+        if url.path == "/api/screen":
+            dev = next((d for d in CFG.get("devices", []) if d["id"] == (q.get("id") or [""])[0] and dev_kind(d) == "lab"), None)
+            if not is_admin(user) or not dev:
+                return self._send(403, "{}", "application/json")
+            return self._send(200, json.dumps(screen_of(dev, user)), "application/json")
         if url.path == "/logs":
             if not is_admin(user):
                 return self.redirect("/")
