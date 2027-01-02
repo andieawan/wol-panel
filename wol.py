@@ -2628,6 +2628,9 @@ background:var(--off-soft);color:var(--mut);white-space:nowrap}
 a.tag{text-decoration:none}
 .search{margin:0 0 12px}.search input{margin:0}
 .group+.group{margin-top:16px;padding-top:14px;border-top:1px solid var(--line)}
+.dgrp+.dgrp{border-top:1px solid var(--line)}.dgrp summary{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;cursor:pointer;padding:12px 0;list-style:none}
+.dgrp summary::-webkit-details-marker{display:none}.dgrp summary::before{content:"▸";color:var(--mut);width:12px}
+.dgrp[open] summary::before{content:"▾"}.dgrp>.list{margin:0 0 10px 18px}
 .group-head{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:6px}
 .logview{background:#0d1117;color:#d1d9e0;font:12px/1.5 ui-monospace,Consolas,monospace;padding:10px 12px;border-radius:9px;max-height:70vh;overflow:auto;white-space:pre-wrap;word-break:break-word}
 .logview .le{color:#ff9b93;background:rgba(248,81,73,.12)}
@@ -3962,11 +3965,26 @@ def apps_page(user, csrf, q):
         auto_card = f'<div class="sec-head"><h2>Hapus otomatis terakhir</h2></div><div class="card log"><div class="list">{rows}</div></div>'
 
     # --- komputer
-    drows = "".join(
-        f'<div class="row"><div class="row-main"><b>{E(d["name"])}</b><div>{scan_label(d["id"])}</div></div>'
-        f'<div class="acts"><a class="btn sm" href="/apps?dev={quote(d["id"])}">Lihat aplikasi</a>'
-        f'<form method="post" action="/apps/scan">{hidden(csrf, dev=d["id"])}<button class="btn sm" data-busy="Memindai…">Pindai</button></form></div></div>'
-        for d in agents)
+    def drow(d):
+        return (f'<div class="row"><div class="row-main"><b>{E(d["name"])}</b><div>{scan_label(d["id"])}</div></div>'
+                f'<div class="acts"><a class="btn sm" href="/apps?dev={quote(d["id"])}">Lihat aplikasi</a>'
+                f'<form method="post" action="/apps/scan">{hidden(csrf, dev=d["id"])}<button class="btn sm" data-busy="Memindai…">Pindai</button></form></div></div>')
+    dgroups = {}
+    for d in agents:
+        dgroups.setdefault(clean_group(d.get("group")), []).append(d)
+    if len(dgroups) <= 1:
+        drows = f'<div class="list">{"".join(drow(d) for d in agents)}</div>'
+    else:  # dikelompokkan per kategori, bisa dibuka-tutup agar halaman tidak panjang
+        parts = []
+        for g in keep_group_order(dgroups):
+            ds = dgroups[g]
+            never = sum(1 for d in ds if d["id"] not in SCANS)
+            hits = sum(1 for d in ds if flagged(d["id"]))
+            info = f'{len(ds)} komputer' + (f' · {never} belum dipindai' if never else "") \
+                   + (f' · <span class="tag warn">{hits} cocok aturan</span>' if hits else "")
+            parts.append(f'<details class="dgrp"><summary><b>{E(g)}</b><span class="mut small">{info}</span></summary>'
+                         f'<div class="list">{"".join(drow(d) for d in ds)}</div></details>')
+        drows = "".join(parts)
     others = len(CFG["devices"]) - len(agents)
     note = f'<p class="foot">{others} komputer belum dipasangi agen sehingga tidak ikut dipindai.</p>' if others else ""
 
@@ -4013,7 +4031,7 @@ di-uninstall manual. <b>Hapus otomatis</b> juga memblokir aplikasi yang gagal di
 <form method="post" action="/apps/scan">{hidden(csrf, dev='semua')}<button class="btn sm" data-busy="Memulai…">Pindai semua sekarang</button></form></div>
 {finds}{auto_card}
 <div class="sec-head"><h2>Aturan</h2></div><div class="card">{rules_list}{rule_form}</div>
-<div class="sec-head"><h2>Komputer</h2></div><div class="card"><div class="list">{drows}</div>{interval}</div>{note}"""
+<div class="sec-head"><h2>Komputer</h2></div><div class="card">{drows}{interval}</div>{note}"""
     return shell(user, csrf, "/apps", body, q)
 
 
