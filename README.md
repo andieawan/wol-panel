@@ -415,32 +415,6 @@ hanya ringkasan, bukan isi backup.
 Tombol **Kirim notifikasi tes** memastikan sambungannya. Di Backup Master isi `BM_TELEGRAM_TOKEN`, `BM_TELEGRAM_CHAT`,
 `BM_API_KUNCI`, dan `BM_API_IP` (IP panel).
 
-### Pasang aplikasi jarak jauh (menu Komputer → Pasang)
-
-Memasang aplikasi di banyak komputer tanpa mendatangi dan tanpa menyalin installer ke tiap komputer (perlu agen **v15**).
-
-1. **Unggah installer** (.exe / .msi, maks. 8 GB) sekali ke server panel. Jenis installer dikenali otomatis dan
-   perintah senyapnya diisi: MSI (`/qn /norestart` otomatis), Inno Setup (`/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP-`),
-   NSIS (`/S`), WiX Burn (`/quiet /norestart`), Advanced Installer, InstallShield. Bila tertulis *Tidak dikenal*,
-   cari perintah senyap installer tersebut (biasanya di situs pembuatnya) lalu klik **Simpan**.
-2. **Pilih installer dan komputer** (bisa *Centang semua* per kelompok), klik **Pasang**.
-3. Agen mengunduh installer **dari panel lewat jaringan sekolah** (maks. 4 komputer mengunduh bersamaan), mengecek
-   SHA-256, lalu memasang tanpa jendela sebagai SYSTEM. Kemajuan tampil di **Status pemasangan** (mengunduh %, memasang,
-   berhasil/gagal + kode keluar installer). Setelah berhasil, daftar aplikasi komputer itu dipindai ulang.
-
-- Komputer yang **mati** masuk antrean dan dipasang otomatis saat dihidupkan (antrean berlaku 7 hari).
-- Bila komputer dimatikan saat mengunduh/memasang, pemasangan diulang saat komputer hidup lagi.
-- *Batas waktu* (bawaan 30 menit): installer yang belum selesai dihentikan — biasanya tanda installer menunggu klik
-  karena perintah senyapnya salah.
-- Kode keluar 0, 3010 dan 1641 dianggap berhasil (3010/1641 = perlu restart).
-- Installer disimpan di folder `installers/` panel; di komputer, file sementara ada di
-  `C:\ProgramData\WOLPanelAgent\pasang` (hanya SYSTEM & Administrators) dan dihapus setelah berhasil.
-- Installer hanya bisa diunduh oleh komputer terdaftar di jaringan sekolah (atau admin yang login).
-- Pakai installer versi **"untuk semua pengguna" / per-machine**. Installer per-user (mis. *User Installer*) yang
-  dipasang sebagai SYSTEM tidak muncul untuk siswa.
-- Unggah installer besar sebaiknya dari jaringan sekolah langsung (`http://IP-panel:8080`). Lewat subdomain / reverse
-  proxy, batas ukuran unggahan proxy bisa menolak file besar.
-
 ### Layar komputer lab (menu Komputer → Layar)
 
 Menu **Layar** (admin) menampilkan cuplikan layar semua **komputer lab** berjajar per kategori, diperbarui beberapa detik

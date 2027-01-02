@@ -28,7 +28,7 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 15
+$AgentVersion = 14
 try { Add-Type -AssemblyName System.Drawing } catch {}   # untuk memperkecil cuplikan layar (menu Layar)
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
@@ -581,129 +581,6 @@ function Invoke-Uninstall([string]$id) {
     }
 }
 
-# ---------------------------------------------------------------- pasang aplikasi (menu Komputer -> Pasang)
-# Installer diunduh dari panel (jaringan lokal), dicek SHA-256, lalu dipasang senyap oleh proses terpisah (pasang.ps1)
-# supaya agen tetap bisa menjawab panel selama unduh/pasang. Folder ada di dalam folder agen (hanya SYSTEM & Administrators).
-$InstDir = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'pasang'
-$InstWorker = {
-param([string]$Job)
-$ErrorActionPreference = 'Stop'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$jf = Join-Path $dir "$Job.job.json"
-$sf = Join-Path $dir "$Job.status.json"
-function St([string]$state, [string]$msg, $pct) {
-    $o = @{ state = $state; msg = $msg; t = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
-    if ($null -ne $pct) { $o.pct = [int]$pct }
-    Set-Content -LiteralPath $sf -Encoding UTF8 -Value ($o | ConvertTo-Json -Compress)
-}
-try {
-    $j = Get-Content -LiteralPath $jf -Raw | ConvertFrom-Json
-    $size = [int64]$j.size
-    $file = Join-Path $dir ('inst-' + ([string]$j.sha256).Substring(0, 16).ToLower() + '.' + $j.ext)
-    # installer lain yang tertinggal (gagal sebelumnya) dibuang agar disk tidak penuh
-    Get-ChildItem -LiteralPath $dir -Filter 'inst-*' | Where-Object { $_.FullName -ne $file -and $_.FullName -ne "$file.part" } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-    $have = (Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -eq $size -and
-            (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -eq $j.sha256
-    if (-not $have) {
-        $free = (Get-PSDrive -Name ($dir.Substring(0, 1))).Free
-        if ($free -lt $size * 2 + 1GB) { throw ('Ruang disk kurang: sisa {0:N1} GB.' -f ($free / 1GB)) }
-        St 'unduh' 'Mengunduh dari panel' 0
-        $tmp = "$file.part"
-        $req = [Net.HttpWebRequest]::Create([string]$j.url)
-        $req.Proxy = $null; $req.Timeout = 30000; $req.ReadWriteTimeout = 120000
-        $resp = $req.GetResponse(); $in = $resp.GetResponseStream(); $out = [IO.File]::Create($tmp)
-        $buf = New-Object byte[] 1048576; $done = 0L; $last = [DateTime]::UtcNow
-        try {
-            while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-                $out.Write($buf, 0, $n); $done += $n
-                if (([DateTime]::UtcNow - $last).TotalSeconds -ge 3) {
-                    $last = [DateTime]::UtcNow; St 'unduh' 'Mengunduh dari panel' (100 * $done / [Math]::Max(1, $size))
-                }
-            }
-        } finally { $out.Close(); $in.Close(); $resp.Close() }
-        St 'unduh' 'Memeriksa file' 100
-        if ((Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash -ne $j.sha256) {
-            Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
-            throw 'File rusak saat diunduh (hash tidak cocok).'
-        }
-        Move-Item -LiteralPath $tmp -Destination $file -Force
-    }
-    St 'pasang' 'Memasang' $null
-    $extra = [string]$j.args
-    if ($j.ext -eq 'msi') { $exe = "$env:SystemRoot\System32\msiexec.exe"; $al = ('/i "' + $file + '" /qn /norestart ' + $extra).Trim() }
-    else { $exe = $file; $al = $extra.Trim() }
-    $p = if ($al) { Start-Process -FilePath $exe -ArgumentList $al -PassThru -WindowStyle Hidden }
-         else { Start-Process -FilePath $exe -PassThru -WindowStyle Hidden }
-    $null = $p.Handle  # tanpa ini ExitCode bisa kosong
-    $limit = [DateTime]::UtcNow.AddMinutes([int]$j.minutes)
-    while (-not $p.WaitForExit(15000)) {
-        if ([DateTime]::UtcNow -gt $limit) {
-            try { Stop-Process -Id $p.Id -Force } catch {}
-            throw "Installer tidak selesai dalam $($j.minutes) menit. Kemungkinan menunggu klik: periksa perintah senyapnya."
-        }
-        St 'pasang' 'Memasang' $null
-    }
-    $code = $p.ExitCode
-    if ($code -eq 0 -or $code -eq 3010 -or $code -eq 1641) {
-        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-        St 'ok' $(if ($code -eq 0) { 'Terpasang.' } else { 'Terpasang, perlu restart komputer.' }) $null
-    } elseif ($code -eq 1618) {
-        St 'gagal' 'Windows sedang memasang program lain (kode 1618). Coba lagi nanti.' $null
-    } else {
-        St 'gagal' "Installer selesai dengan kode $code (gagal)." $null
-    }
-} catch {
-    St 'gagal' ([string]$_.Exception.Message) $null
-} finally {
-    Remove-Item -LiteralPath $jf -Force -ErrorAction SilentlyContinue
-}
-}
-
-function Get-InstallWorker {
-    Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
-        Where-Object { $_.CommandLine -like '*WOLPanelAgent\pasang\pasang.ps1*' }
-}
-
-function Start-Install($c) {
-    $job = [string]$c.job; $sha = ([string]$c.sha256).ToUpper(); $ext = [string]$c.ext
-    try { $u = [Uri][string]$c.url } catch { return @{ ok = $false; msg = 'URL installer tidak valid.' } }
-    if ($job -notmatch '^[a-z0-9]{8,40}$' -or $sha -notmatch '^[0-9A-F]{64}$' -or $ext -notmatch '^(exe|msi)$' -or
-        $u.Scheme -ne 'http' -or $u.Host -ne $PanelIp) {
-        return @{ ok = $false; msg = 'Perintah pasang tidak valid (installer harus dari panel ini).' }
-    }
-    if (Get-InstallWorker) { return @{ ok = $false; busy = $true; msg = 'Masih ada pemasangan lain yang berjalan.' } }
-    New-Item -ItemType Directory -Path $InstDir -Force | Out-Null
-    # status lama (> 7 hari) dibuang
-    Get-ChildItem -LiteralPath $InstDir -Filter '*.status.json' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-7) } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-    $script = Join-Path $InstDir 'pasang.ps1'
-    Set-Content -LiteralPath $script -Encoding UTF8 -Value $InstWorker.ToString()
-    $minutes = [Math]::Max(5, [Math]::Min(180, [int]$c.minutes))
-    Set-Content -LiteralPath (Join-Path $InstDir "$job.job.json") -Encoding UTF8 -Value (@{
-        url = $u.AbsoluteUri; sha256 = $sha; ext = $ext; size = [int64]$c.size; args = [string]$c.args; minutes = $minutes } | ConvertTo-Json -Compress)
-    Set-Content -LiteralPath (Join-Path $InstDir "$job.status.json") -Encoding UTF8 -Value (@{
-        state = 'mulai'; msg = 'Memulai'; t = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() } | ConvertTo-Json -Compress)
-    # lewat WMI: proses pasang lepas dari agen, tidak ikut mati bila agen dimulai ulang
-    $cmd = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '" -Job ' + $job
-    try { $r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd } -ErrorAction Stop }
-    catch { return @{ ok = $false; msg = "Gagal memulai pemasangan: $($_.Exception.Message)" } }
-    if ($r.ReturnValue -ne 0) { return @{ ok = $false; msg = "Gagal memulai pemasangan (kode $($r.ReturnValue))." } }
-    return @{ ok = $true; msg = 'Pemasangan dimulai.' }
-}
-
-function Get-InstallStatus($c) {
-    $job = [string]$c.job
-    if ($job -notmatch '^[a-z0-9]{8,40}$') { return @{ ok = $false; msg = 'job tidak valid' } }
-    $sf = Join-Path $InstDir "$job.status.json"
-    if (-not (Test-Path -LiteralPath $sf)) { return @{ ok = $true; state = 'tidak-ada' } }
-    try { $s = Get-Content -LiteralPath $sf -Raw | ConvertFrom-Json } catch { return @{ ok = $true; state = 'mulai'; age = 0 } }
-    $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [int64]$s.t
-    $r = @{ ok = $true; state = [string]$s.state; msg = [string]$s.msg; age = $age; running = [bool](Get-InstallWorker) }
-    if ($null -ne $s.pct) { $r.pct = [int]$s.pct }
-    return $r
-}
-
 # ---------------------------------------------------------------- wallpaper
 # Gambar diunduh dari panel (URL harus ke IP panel) dan dicek SHA-256-nya, lalu dipasang untuk semua profil
 # pengguna. Pengguna yang sedang login langsung berganti lewat tugas yang berjalan di sesi mereka.
@@ -953,14 +830,6 @@ function Handle($ctx) {
                 $r = Invoke-Uninstall ([string]$c.id)
                 Write-Log "Uninstall diminta $script:By : $($r.msg)"
                 Send-Json $ctx 200 $r
-            }
-            'install' {
-                $r = Start-Install $c
-                Write-Log "Pasang aplikasi diminta $script:By : $($r.msg)"
-                Send-Json $ctx 200 $r
-            }
-            'installstatus' {
-                Send-Json $ctx 200 (Get-InstallStatus $c)
             }
             'wpstatus' {
                 Send-Json $ctx 200 (Get-WallpaperStatus)
