@@ -28,7 +28,7 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 14
+$AgentVersion = 16
 try { Add-Type -AssemblyName System.Drawing } catch {}   # untuk memperkecil cuplikan layar (menu Layar)
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
@@ -219,7 +219,7 @@ function Get-Apps {
 # Layar hanya bisa diambil dari sesi pengguna, bukan dari agen (SYSTEM). Tugas terjadwal "WOL Panel Layar" menjalankan
 # layar.ps1 di sesi tiap pengguna yang login; skrip itu hanya memotret bila panel memintanya (file 'minta' baru disentuh).
 $ScrDir = Join-Path $env:ProgramData 'WOLPanelLayar'
-$ScrVer = '3'
+$ScrVer = '4'
 
 function Install-ScreenHelper {
     if (-not (Test-Path -LiteralPath $ScrDir)) { New-Item -ItemType Directory -Path $ScrDir -Force | Out-Null }
@@ -254,7 +254,7 @@ function Install-ScreenHelper {
             '$ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]55)',
             'while ($true) {',
             '  $req = Get-Item -LiteralPath (Join-Path $dir "minta") -ErrorAction SilentlyContinue',
-            '  if (-not $req -or ([DateTime]::UtcNow - $req.LastWriteTimeUtc).TotalSeconds -gt 30) { Start-Sleep -Seconds 1; continue }',
+            '  if (-not $req -or ([DateTime]::UtcNow - $req.LastWriteTimeUtc).TotalSeconds -gt 60) { Start-Sleep -Milliseconds 300; continue }',
             '  $fast = ((Get-Content -LiteralPath $req.FullName -TotalCount 1 -ErrorAction SilentlyContinue) -eq "fast") -and ([DateTime]::UtcNow - $req.LastWriteTimeUtc).TotalSeconds -lt 5',
             '  $state = "ok"',
             '  try {',
@@ -287,14 +287,31 @@ function Install-ScreenHelper {
     if (-not $running) { try { Start-ScheduledTask -TaskName 'WOL Panel Layar' } catch {} }
 }
 
+$script:ScrChecked = [DateTime]::MinValue
+
+function Get-ScreenLatest {
+    Get-ChildItem -LiteralPath $ScrDir -Filter 'layar-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+}
+
 function Get-Screen($c) {
-    Install-ScreenHelper
+    # pemeriksaan tugas & proses pembantu (WMI, lambat) cukup tiap 30 detik, bukan tiap permintaan
+    if (([DateTime]::UtcNow - $script:ScrChecked).TotalSeconds -gt 30) {
+        Install-ScreenHelper
+        $script:ScrChecked = [DateTime]::UtcNow
+    }
     $req = Join-Path $ScrDir 'minta'
     Set-Content -LiteralPath $req -Value $(if ($c.fast) { 'fast' } else { 'normal' })  # fast = layar sedang diperbesar
-    $users = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue).Count
-    if (-not $users) { return @{ ok = $true; state = 'login'; msg = 'Belum ada pengguna yang login.' } }
+    if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { return @{ ok = $true; state = 'login'; msg = 'Belum ada pengguna yang login.' } }
     # status terbaru dari sesi mana pun (file .txt ditulis tiap kali memotret / gagal karena layar terkunci)
-    $t = Get-ChildItem -LiteralPath $ScrDir -Filter 'layar-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $t = Get-ScreenLatest
+    if (-not $t -or ([DateTime]::UtcNow - $t.LastWriteTimeUtc).TotalSeconds -gt 20) {
+        # pembantu baru dibangunkan: tunggu cuplikan pertamanya sebentar (maks. 3 detik) daripada menjawab 'tunggu'
+        for ($i = 0; $i -lt 15; $i++) {
+            Start-Sleep -Milliseconds 200
+            $t = Get-ScreenLatest
+            if ($t -and ([DateTime]::UtcNow - $t.LastWriteTimeUtc).TotalSeconds -le 3) { break }
+        }
+    }
     if (-not $t -or ([DateTime]::UtcNow - $t.LastWriteTimeUtc).TotalSeconds -gt 20) { return @{ ok = $true; state = 'tunggu'; msg = 'Menunggu cuplikan pertama…' } }
     $raw = "$(Get-Content -LiteralPath $t.FullName -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
     $info = try { $raw | ConvertFrom-Json } catch { $null }

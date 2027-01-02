@@ -440,6 +440,10 @@ Sejak agen **v14**:
 
 Agen v12–v13 tetap bisa menampilkan layar, tanpa keterangan aplikasi/diam.
 
+Sejak agen **v16** cuplikan pertama muncul lebih cepat: saat halaman Layar dibuka panel membangunkan semua komputer lab
+sekaligus, agen menunggu cuplikan pertama pembantunya (maks. 3 detik) alih-alih menjawab *Menunggu cuplikan pertama*,
+dan kartu yang masih menunggu didatangi lagi ±1 detik kemudian. (Versi 15 dilewati.)
+
 ### Kinerja server (menu Server)
 
 Kartu tiap VM menampilkan **CPU, RAM, disk /, beban (load) dan kecepatan jaringan**, diperbarui tiap menit oleh

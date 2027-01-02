@@ -4646,14 +4646,17 @@ function summary(){if(!sum)return;var f=0,d=0;tiles.forEach(function(t){if(t.dat
 async function get(id,isBig){var r=await fetch('/api/screen?id='+encodeURIComponent(id)+(isBig?'&big=1':''),{cache:'no-store'});
  if(r.status===401){location='/login';throw 0}return r.json()}
 function wait(ms){return new Promise(function(f){setTimeout(f,ms)})}
-var i=0;
+var i=0,soon=[];
+function pick(){var now=Date.now();for(var k=0;k<soon.length;k++)if(soon[k].at<=now){var s=soon.splice(k,1)[0];delete s.t.dataset.soon;return s.t}
+ return tiles[i++%tiles.length]}
 async function worker(){while(true){
  if(document.hidden||!tiles.length||bigId){await wait(500);continue}  // tampilan besar dibuka: dahulukan yang besar
- var t=tiles[i++%tiles.length];
+ var t=pick();if(t.dataset.soon){await wait(50);continue}
  if(t.dataset.state==='mati'&&Date.now()-(+t.dataset.at||0)<30000){await wait(50);continue}
- try{show(t,await get(t.dataset.id));t.dataset.at=Date.now()}catch(e){}
+ try{var r=await get(t.dataset.id);show(t,r);t.dataset.at=Date.now();
+  if(r.state==='tunggu'&&!t.dataset.soon){t.dataset.soon=1;soon.push({t:t,at:Date.now()+1000})}}catch(e){}
  await wait(Math.max(150,3000/tiles.length));}}
-for(var k=0;k<Math.min(4,tiles.length);k++)worker();
+for(var k=0;k<Math.min(6,tiles.length);k++)worker();
 async function bigLoop(){var me=bigId;while(bigId===me){if(!document.hidden){try{var r=await get(me,true);if(bigId!==me)break;
  var im=big.querySelector('img');if(r.img){im.src='data:image/jpeg;base64,'+r.img;im.hidden=false}
  big.querySelector('.scr-st').textContent=r.img?'':(TXT[r.state]||r.state);fill(big,r);
@@ -4668,8 +4671,17 @@ big.querySelector('[data-close]').onclick=function(){big.close()};
 })();"""
 
 
+def screen_kick(devs, user):
+    """Minta cuplikan ke semua komputer lab sekaligus agar pembantu layar sudah memotret saat kartu dimuat."""
+    devs = [d for d in devs if d.get("agent_secret") and int(d.get("agent_version") or 0) >= SCREEN_MIN_VERSION]
+    if devs:
+        with ThreadPoolExecutor(max_workers=min(16, len(devs))) as ex:
+            list(ex.map(lambda d: screen_of(d, user), devs))
+
+
 def layar_page(user, csrf, q):
     labs = by_name([d for d in CFG.get("devices", []) if dev_kind(d) == "lab"])
+    threading.Thread(target=screen_kick, args=(labs, user), daemon=True).start()
     groups = {}
     for d in labs:
         groups.setdefault(clean_group(d.get("group")), []).append(d)
