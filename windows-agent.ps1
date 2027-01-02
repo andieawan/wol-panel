@@ -28,7 +28,8 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 13
+$AgentVersion = 14
+try { Add-Type -AssemblyName System.Drawing } catch {}   # untuk memperkecil cuplikan layar (menu Layar)
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
 $script:By = ''
@@ -218,7 +219,7 @@ function Get-Apps {
 # Layar hanya bisa diambil dari sesi pengguna, bukan dari agen (SYSTEM). Tugas terjadwal "WOL Panel Layar" menjalankan
 # layar.ps1 di sesi tiap pengguna yang login; skrip itu hanya memotret bila panel memintanya (file 'minta' baru disentuh).
 $ScrDir = Join-Path $env:ProgramData 'WOLPanelLayar'
-$ScrVer = '2'
+$ScrVer = '3'
 
 function Install-ScreenHelper {
     if (-not (Test-Path -LiteralPath $ScrDir)) { New-Item -ItemType Directory -Path $ScrDir -Force | Out-Null }
@@ -235,16 +236,26 @@ function Install-ScreenHelper {
             "# layar v$ScrVer",
             '$m = New-Object Threading.Mutex($false, "Local\WOLPanelLayar"); if (-not $m.WaitOne(0)) { exit }',
             'Add-Type -AssemblyName System.Windows.Forms, System.Drawing',
-            'Add-Type -TypeDefinition ''using System.Runtime.InteropServices; public class WolDpi { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }''',
-            '[void][WolDpi]::SetProcessDPIAware()',
+            'Add-Type -TypeDefinition ''using System; using System.Text; using System.Runtime.InteropServices; public class WolWin { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p); [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LII i); public static uint Idle() { LII i = new LII(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return ((uint)Environment.TickCount - i.dwTime) / 1000; } }''',
+            '[void][WolWin]::SetProcessDPIAware()',
+            '$names = @{}',
+            'function Get-Activity {',
+            '  $hw = [WolWin]::GetForegroundWindow(); $sb = New-Object Text.StringBuilder 512; [void][WolWin]::GetWindowText($hw, $sb, 512)',
+            '  $procId = [uint32]0; [void][WolWin]::GetWindowThreadProcessId($hw, [ref]$procId); $app = ""',
+            '  if ($procId) { if (-not $names.ContainsKey($procId)) { $pr = Get-Process -Id $procId -ErrorAction SilentlyContinue',
+            '      $d = try { $pr.MainModule.FileVersionInfo.FileDescription } catch { "" }; $names[$procId] = $(if ($d) { $d } else { "$($pr.ProcessName)" }) }',
+            '    $app = $names[$procId] }',
+            '  return @{ app = "$app"; title = $sb.ToString(); idle = [int][WolWin]::Idle() }',
+            '}',
             '$dir = Split-Path -Parent $MyInvocation.MyCommand.Path',
             '$name = "layar-" + (Get-Process -Id $PID).SessionId + "-" + $env:USERNAME',
             '$enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }',
             '$ep = New-Object Drawing.Imaging.EncoderParameters 1',
             '$ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]55)',
             'while ($true) {',
-            '  $t = (Get-Item -LiteralPath (Join-Path $dir "minta") -ErrorAction SilentlyContinue).LastWriteTimeUtc',
-            '  if (-not $t -or ([DateTime]::UtcNow - $t).TotalSeconds -gt 30) { Start-Sleep -Seconds 1; continue }',
+            '  $req = Get-Item -LiteralPath (Join-Path $dir "minta") -ErrorAction SilentlyContinue',
+            '  if (-not $req -or ([DateTime]::UtcNow - $req.LastWriteTimeUtc).TotalSeconds -gt 30) { Start-Sleep -Seconds 1; continue }',
+            '  $fast = ((Get-Content -LiteralPath $req.FullName -TotalCount 1 -ErrorAction SilentlyContinue) -eq "fast") -and ([DateTime]::UtcNow - $req.LastWriteTimeUtc).TotalSeconds -lt 5',
             '  $state = "ok"',
             '  try {',
             '    $b = [Windows.Forms.SystemInformation]::VirtualScreen',
@@ -255,8 +266,10 @@ function Install-ScreenHelper {
             '    $tmp = Join-Path $dir "$name.tmp"; $sm.Save($tmp, $enc, $ep); $sm.Dispose()',
             '    Move-Item -LiteralPath $tmp -Destination (Join-Path $dir "$name.jpg") -Force',
             '  } catch { $state = "terkunci" }',
-            '  Set-Content -LiteralPath (Join-Path $dir "$name.txt") -Value "$env:USERNAME|$state"',
-            '  Start-Sleep -Milliseconds 1500',
+            '  $act = try { Get-Activity } catch { @{ app = ""; title = ""; idle = 0 } }',
+            '  $act.user = $env:USERNAME; $act.state = $state',
+            '  Set-Content -LiteralPath (Join-Path $dir "$name.txt") -Encoding UTF8 -Value ($act | ConvertTo-Json -Compress)',
+            '  Start-Sleep -Milliseconds $(if ($fast) { 400 } else { 1500 })',
             '}')
     }
     $task = Get-ScheduledTask -TaskName 'WOL Panel Layar' -ErrorAction SilentlyContinue
@@ -274,22 +287,41 @@ function Install-ScreenHelper {
     if (-not $running) { try { Start-ScheduledTask -TaskName 'WOL Panel Layar' } catch {} }
 }
 
-function Get-Screen {
+function Get-Screen($c) {
     Install-ScreenHelper
     $req = Join-Path $ScrDir 'minta'
-    Set-Content -LiteralPath $req -Value ([DateTime]::UtcNow.ToString('o'))
+    Set-Content -LiteralPath $req -Value $(if ($c.fast) { 'fast' } else { 'normal' })  # fast = layar sedang diperbesar
     $users = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue).Count
     if (-not $users) { return @{ ok = $true; state = 'login'; msg = 'Belum ada pengguna yang login.' } }
     # status terbaru dari sesi mana pun (file .txt ditulis tiap kali memotret / gagal karena layar terkunci)
     $t = Get-ChildItem -LiteralPath $ScrDir -Filter 'layar-*.txt' -ErrorAction SilentlyContinue | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
     if (-not $t -or ([DateTime]::UtcNow - $t.LastWriteTimeUtc).TotalSeconds -gt 20) { return @{ ok = $true; state = 'tunggu'; msg = 'Menunggu cuplikan pertama…' } }
-    $user, $state = "$(Get-Content -LiteralPath $t.FullName -TotalCount 1 -ErrorAction SilentlyContinue)" -split '\|', 2
-    if ($state -eq 'terkunci') { return @{ ok = $true; state = 'terkunci'; user = $user; msg = 'Layar terkunci.' } }
+    $raw = "$(Get-Content -LiteralPath $t.FullName -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)".Trim()
+    $info = try { $raw | ConvertFrom-Json } catch { $null }
+    if (-not $info) { $u, $st = $raw -split '\|', 2; $info = [pscustomobject]@{ user = $u; state = $st; app = ''; title = ''; idle = 0 } }  # pembantu versi lama
+    $user = [string]$info.user; $state = [string]$info.state
+    $act = @{ app = [string]$info.app; title = [string]$info.title; idle = [int]$info.idle }
+    if ($state -eq 'terkunci') { return @{ ok = $true; state = 'terkunci'; user = $user; msg = 'Layar terkunci.'; idle = $act.idle } }
     $f = Get-Item -LiteralPath ($t.FullName -replace '\.txt$', '.jpg') -ErrorAction SilentlyContinue
     $age = if ($f) { [int]([DateTime]::UtcNow - $f.LastWriteTimeUtc).TotalSeconds } else { -1 }
     if (-not $f -or $age -gt 20) { return @{ ok = $true; state = 'tunggu'; user = $user; msg = 'Menunggu cuplikan pertama…' } }
+    $bytes = [IO.File]::ReadAllBytes($f.FullName)
+    $w = [int]$c.w
+    if ($w -ge 160 -and $w -lt 1280) {  # gambar kecil untuk daftar Layar: lebih ringan dikirim
+        try {
+            $src = [Drawing.Image]::FromStream((New-Object IO.MemoryStream (, $bytes)))
+            if ($src.Width -gt $w) {
+                $sm = New-Object Drawing.Bitmap $src, $w, ([int]($src.Height * $w / $src.Width))
+                $enc = [Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' }
+                $ep = New-Object Drawing.Imaging.EncoderParameters 1
+                $ep.Param[0] = New-Object Drawing.Imaging.EncoderParameter ([Drawing.Imaging.Encoder]::Quality), ([long]50)
+                $ms = New-Object IO.MemoryStream; $sm.Save($ms, $enc, $ep); $sm.Dispose(); $bytes = $ms.ToArray()
+            }
+            $src.Dispose()
+        } catch {}
+    }
     return @{ ok = $true; state = $(if ($state) { $state } else { 'ok' }); user = $user; age = $age
-              img = [Convert]::ToBase64String([IO.File]::ReadAllBytes($f.FullName)) }
+              app = $act.app; title = $act.title; idle = $act.idle; img = [Convert]::ToBase64String($bytes) }
 }
 
 # ---------------------------------------------------------------- blokir aplikasi (tidak bisa dijalankan)
@@ -787,7 +819,7 @@ function Handle($ctx) {
                 Send-Json $ctx 200 @{ ok = $true; version = $AgentVersion; osdate = $osdate; apps = @($apps) }
             }
             'screen' {
-                Send-Json $ctx 200 (Get-Screen)
+                Send-Json $ctx 200 (Get-Screen $c)
             }
             'block' {
                 $r = Sync-Blocks @($c.apps)

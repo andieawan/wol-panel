@@ -2687,7 +2687,11 @@ max-height:340px;overflow:auto;white-space:pre-wrap;word-break:break-word;margin
 .scr-img img{width:100%;height:100%;object-fit:contain;background:#000}.scr-img img[hidden]{display:none}
 .scr-st{position:absolute;font-size:13px;color:var(--mut);text-align:center;padding:0 10px}.scr-img img:not([hidden])+.scr-st:empty{display:none}
 .scr-cap{display:flex;justify-content:space-between;gap:8px;font-size:14px;min-width:0}.scr-cap .scr-u{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.scr[data-state=mati]{opacity:.55}
+.scr[data-state=mati]{opacity:.55}.scr[data-flag="1"]{border-color:var(--err);box-shadow:0 0 0 2px var(--err-soft)}
+.scr-act{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-height:1.2em}
+.scr-meta{display:flex;gap:6px;flex-wrap:wrap}.scr-meta .tag:empty,.scrbig-act .tag:empty{display:none}
+.scr-flag{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.scrbig-act{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:-2px 0 8px;font-size:14px}.scrsum{display:flex;gap:6px;margin:0 0 12px}
 .scrbig{width:min(1200px,96vw);max-width:none;padding:12px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--fg)}
 .scrbig::backdrop{background:rgba(0,0,0,.6)}.scrbig-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}.scrbig-head h2{margin:0;font-size:17px}
 .scrbig-head .btn{margin-left:auto}.scrbig .scr-img{aspect-ratio:auto;min-height:40vh}.scrbig .scr-img img{max-height:80vh}
@@ -4574,55 +4578,91 @@ SCREEN_LOCK = threading.Lock()
 LAYAR_LOGGED = {}     # pengguna -> waktu pembukaan halaman Layar terakhir yang dicatat
 
 
-def screen_of(dev, user):
-    """Cuplikan layar terbaru satu komputer lab: {"state": ok|login|tunggu|terkunci|mati|lama|agen|galat, ...}."""
+def screen_flag(app, title):
+    """Alasan menandai layar: cocok aturan di menu Aplikasi atau kata yang ditandai. '' = tidak ditandai."""
+    text = clean_text(f"{app} {title}")
+    if not text.strip():
+        return ""
+    for r in CFG.get("app_rules", []):
+        rx = rule_regex(r["pattern"])
+        if rx.match(clean_text(title)) or rx.match(clean_text(app)):
+            return f"aturan '{r['pattern']}'"
+    low = text.lower()
+    for w in CFG.get("screen_words", []):
+        if w and w.lower() in low:
+            return f"kata '{w}'"
+    return ""
+
+
+def screen_of(dev, user, width=480, fast=False):
+    """Cuplikan layar terbaru satu komputer lab: {"state": ok|login|tunggu|terkunci|mati|lama|agen|galat, ...}.
+    width: lebar gambar (kecil untuk daftar, 1280 untuk tampilan besar); fast: tampilan besar sedang dibuka."""
     if not dev.get("agent_secret"):
         return {"state": "agen", "msg": "Belum dipasangi agen."}
     if int(dev.get("agent_version") or 0) < SCREEN_MIN_VERSION:
         return {"state": "lama", "msg": f"Perbarui agen ke versi {SCREEN_MIN_VERSION}."}
+    key = (dev["id"], width)
     with SCREEN_LOCK:
-        lk = SCREEN_LOCKS.setdefault(dev["id"], threading.Lock())
+        lk = SCREEN_LOCKS.setdefault(key, threading.Lock())
     with lk:
-        hit = SCREEN_CACHE.get(dev["id"])
-        if hit and time.time() - hit[0] < 1.5:
+        hit = SCREEN_CACHE.get(key)
+        if hit and time.time() - hit[0] < (0.3 if fast else 1.5):
             return hit[1]
         if not is_online_cached(dev):
             res = {"state": "mati", "msg": "Komputer mati / tidak terjangkau."}
         else:
             try:
-                r = agent_cmd(dev, user, {"action": "screen"}, timeout=10)
-                res = {k: r.get(k) for k in ("state", "user", "msg", "age", "img") if r.get(k) is not None}
+                r = agent_cmd(dev, user, {"action": "screen", "w": width, "fast": bool(fast)}, timeout=10)
+                res = {k: r.get(k) for k in ("state", "user", "msg", "age", "img", "app", "title", "idle") if r.get(k) is not None}
                 res.setdefault("state", "galat")
+                for k in ("app", "title"):
+                    res[k] = clean_text(str(res.get(k) or ""))[:200]
+                flag = screen_flag(res["app"], res["title"])
+                if flag:
+                    res["flag"] = flag
             except Exception as e:
                 res = {"state": "galat", "msg": agent_error(e)}
-        SCREEN_CACHE[dev["id"]] = (time.time(), res)
+        SCREEN_CACHE[key] = (time.time(), res)
         return res
 
 
 LAYAR_JS = r"""(function(){
-var tiles=[].slice.call(document.querySelectorAll('.scr')),big=document.getElementById('scrbig'),bigId=null;
+var tiles=[].slice.call(document.querySelectorAll('.scr')),big=document.getElementById('scrbig'),bigId=null,sum=document.getElementById('scrsum');
 var TXT={login:'Belum ada yang login',tunggu:'Menyiapkan…',terkunci:'Layar terkunci',mati:'Mati',lama:'Agen lama',agen:'Tanpa agen',galat:'Gagal'};
-function show(t,r){var img=t.querySelector('img'),st=t.querySelector('.scr-st'),u=t.querySelector('.scr-u');
- t.dataset.state=r.state;u.textContent=r.user||'';
+function idleTxt(s){s=+s||0;if(s<120)return'';if(s<3600)return'diam '+Math.floor(s/60)+' mnt';return'diam '+Math.floor(s/3600)+' jam '+Math.floor(s%3600/60)+' mnt'}
+function actTxt(r){var a=r.app||'',t=r.title||'';if(!a&&!t)return'';
+ if(a&&t.length>a.length&&t.slice(-a.length).toLowerCase()===a.toLowerCase())t=t.slice(0,-a.length).replace(/[\s\-–—|:]+$/,'');if(!t||t===a)return a;if(!a)return t;return a+' — '+t}
+function fill(box,r){box.querySelector('.scr-u').textContent=r.user||'';
+ var ac=box.querySelector('.scr-act');ac.textContent=actTxt(r);ac.title=actTxt(r);
+ var id=box.querySelector('.scr-idle');id.textContent=idleTxt(r.idle);
+ var fl=box.querySelector('.scr-flag');fl.textContent=r.flag?'Ditandai: '+r.flag:'';fl.hidden=!r.flag}
+function show(t,r){var img=t.querySelector('img'),st=t.querySelector('.scr-st');
+ t.dataset.state=r.state;t.dataset.flag=r.flag?1:'';t.dataset.idle=+r.idle||0;fill(t,r);
  if(r.img){img.src='data:image/jpeg;base64,'+r.img;img.hidden=false;st.textContent='';}
- else{if(r.state!=='tunggu')img.hidden=true;st.textContent=(TXT[r.state]||r.state)+(r.msg&&r.state!=='mati'?' — '+r.msg:'');}}
-async function get(id){var r=await fetch('/api/screen?id='+encodeURIComponent(id),{cache:'no-store'});
+ else{if(r.state!=='tunggu')img.hidden=true;st.textContent=(TXT[r.state]||r.state)+(r.msg&&r.state!=='mati'?' — '+r.msg:'');}
+ summary()}
+function summary(){if(!sum)return;var f=0,d=0;tiles.forEach(function(t){if(t.dataset.flag)f++;if(t.dataset.state==='ok'&&+t.dataset.idle>=300)d++});
+ sum.innerHTML=(f?'<span class="tag bad">'+f+' ditandai</span> ':'')+(d?'<span class="tag warn">'+d+' diam ≥ 5 menit</span>':'');sum.hidden=!(f||d)}
+async function get(id,isBig){var r=await fetch('/api/screen?id='+encodeURIComponent(id)+(isBig?'&big=1':''),{cache:'no-store'});
  if(r.status===401){location='/login';throw 0}return r.json()}
+function wait(ms){return new Promise(function(f){setTimeout(f,ms)})}
 var i=0;
 async function worker(){while(true){
- if(document.hidden||!tiles.length){await new Promise(function(f){setTimeout(f,1000)});continue}
+ if(document.hidden||!tiles.length||bigId){await wait(500);continue}  // tampilan besar dibuka: dahulukan yang besar
  var t=tiles[i++%tiles.length];
- if(t.dataset.state==='mati'&&Date.now()-(+t.dataset.at||0)<30000){await new Promise(function(f){setTimeout(f,50)});continue}
+ if(t.dataset.state==='mati'&&Date.now()-(+t.dataset.at||0)<30000){await wait(50);continue}
  try{show(t,await get(t.dataset.id));t.dataset.at=Date.now()}catch(e){}
- await new Promise(function(f){setTimeout(f,Math.max(150,4000/tiles.length))});}}
+ await wait(Math.max(150,3000/tiles.length));}}
 for(var k=0;k<Math.min(4,tiles.length);k++)worker();
-async function bigLoop(){while(bigId){if(!document.hidden){try{var r=await get(bigId);
+async function bigLoop(){var me=bigId;while(bigId===me){if(!document.hidden){try{var r=await get(me,true);if(bigId!==me)break;
  var im=big.querySelector('img');if(r.img){im.src='data:image/jpeg;base64,'+r.img;im.hidden=false}
- big.querySelector('.scr-st').textContent=r.img?'':(TXT[r.state]||r.state);
+ big.querySelector('.scr-st').textContent=r.img?'':(TXT[r.state]||r.state);fill(big,r);
  big.querySelector('.scr-u').textContent=r.user?'Login: '+r.user:'';}catch(e){}}
- await new Promise(function(f){setTimeout(f,1500)})}}
+ await wait(250)}}
 tiles.forEach(function(t){t.onclick=function(){bigId=t.dataset.id;big.querySelector('h2').textContent=t.dataset.name;
- var im=big.querySelector('img'),ti=t.querySelector('img');im.src=ti.src;im.hidden=ti.hidden;big.showModal();bigLoop()}});
+ var im=big.querySelector('img'),ti=t.querySelector('img');im.src=ti.src;im.hidden=ti.hidden;
+ ['.scr-act','.scr-idle','.scr-flag'].forEach(function(c){var a=t.querySelector(c),b=big.querySelector(c);b.textContent=a.textContent;b.hidden=a.hidden});
+ big.showModal();bigLoop()}});
 big.addEventListener('close',function(){bigId=null});
 big.querySelector('[data-close]').onclick=function(){big.close()};
 })();"""
@@ -4638,17 +4678,28 @@ def layar_page(user, csrf, q):
         tiles = "".join(
             f'<button type="button" class="scr" data-id="{E(d["id"])}" data-name="{E(d["name"])}" data-state="checking">'
             f'<span class="scr-img"><img alt="Layar {E(d["name"])}" hidden><span class="scr-st">Memuat…</span></span>'
-            f'<span class="scr-cap"><b>{E(d["name"])}</b><span class="scr-u mut small"></span></span></button>' for d in groups[g])
+            f'<span class="scr-cap"><b>{E(d["name"])}</b><span class="scr-u mut small"></span></span>'
+            f'<span class="scr-act mut small"></span><span class="scr-meta"><span class="scr-idle tag warn"></span>'
+            f'<span class="scr-flag tag bad" hidden></span></span></button>' for d in groups[g])
         secs.append(f'<div class="sec-head"><h2>{E(g)}</h2><span class="mut small">{len(groups[g])} komputer</span></div><div class="scrgrid">{tiles}</div>')
     old = sum(1 for d in labs if d.get("agent_secret") and int(d.get("agent_version") or 0) < SCREEN_MIN_VERSION)
     note = (f'<p class="mut small">{old} komputer masih memakai agen lama — klik <b>Perbarui agen</b> di Beranda agar layarnya tampil.</p>' if old else "")
     body = f"""<div class="sec-head"><h2>Layar komputer lab</h2></div>
 <p class="mut small" style="margin-top:-4px">Cuplikan layar diperbarui beberapa detik sekali, hanya selama halaman ini dibuka. Klik sebuah layar untuk memperbesar.
 Komputer hanya memotret layarnya saat diminta dari halaman ini; pembukaan halaman tercatat di Aktivitas.</p>{note}
+<p id="scrsum" class="scrsum" hidden></p>
 {"".join(secs) or '<div class="card empty"><p class="small" style="margin:0">Belum ada komputer lab.</p></div>'}
 <dialog id="scrbig" class="scrbig"><div class="scrbig-head"><h2></h2><span class="scr-u mut small"></span>
 <button type="button" class="btn sm" data-close>Tutup</button></div>
+<div class="scrbig-act"><span class="scr-act"></span><span class="scr-idle tag warn"></span><span class="scr-flag tag bad" hidden></span></div>
 <div class="scr-img"><img alt="Layar diperbesar" hidden><span class="scr-st">Memuat…</span></div></dialog>"""
+    words = ", ".join(CFG.get("screen_words", []))
+    body += f"""<details class="card" style="margin-top:18px"><summary><b>Penanda layar</b></summary>
+<p class="mut small">Layar diberi tanda merah bila aplikasi / judul jendela yang sedang dibuka cocok dengan <b>aturan di menu Aplikasi</b>
+atau mengandung salah satu kata di bawah (huruf besar/kecil tidak dibedakan).</p>
+<form method="post" action="/layar/words" class="inline">{hidden(csrf)}
+<label style="flex:1 1 320px">Kata yang ditandai<input name="words" value="{E(words)}" maxlength="500" placeholder="mis. youtube, tiktok, game, netflix"></label>
+<button class="btn">Simpan</button></form><p class="mut small" style="margin:6px 0 0">Pisahkan dengan koma. Kosongkan bila hanya memakai aturan aplikasi.</p></details>"""
     return shell(user, csrf, "/layar", body, q, LAYAR_JS)
 
 
@@ -4966,7 +5017,8 @@ class Handler(BaseHTTPRequestHandler):
             dev = next((d for d in CFG.get("devices", []) if d["id"] == (q.get("id") or [""])[0] and dev_kind(d) == "lab"), None)
             if not is_admin(user) or not dev:
                 return self._send(403, "{}", "application/json")
-            return self._send(200, json.dumps(screen_of(dev, user)), "application/json")
+            big = (q.get("big") or [""])[0] == "1"
+            return self._send(200, json.dumps(screen_of(dev, user, 1280 if big else 480, fast=big)), "application/json")
         if url.path == "/logs":
             if not is_admin(user):
                 return self.redirect("/")
@@ -5048,6 +5100,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect("/login", [self.cookie_header("", 0)])
         if path == "/wake-group":
             return self.do_wake_group(form, user, ip)
+        if path == "/layar/words":
+            if not is_admin(user):
+                return self.back("/", "Khusus admin.", True)
+            words = [w.strip()[:40] for w in form.get("words", "").split(",") if w.strip()][:30]
+            with CFG_LOCK:
+                CFG["screen_words"] = words
+                save_config(CFG)
+            SCREEN_CACHE.clear()
+            return self.back("/layar", "Kata penanda disimpan." if words else "Kata penanda dikosongkan.")
         if path == "/shutdown-group":
             return self.do_shutdown_group(form, user, ip)
         if path == "/wake-group/stop":

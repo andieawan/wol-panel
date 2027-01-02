@@ -427,6 +427,19 @@ ketika panel memintanya (30 detik terakhir), memperkecil gambar ke lebar maks. 1
 mengirimkannya ke panel lewat perintah bertanda tangan. Tidak ada rekaman yang disimpan di panel; tiap pembukaan
 halaman Layar tercatat di Aktivitas. Sebaiknya siswa diberi tahu bahwa layar lab bisa dipantau.
 
+Sejak agen **v14**:
+
+- **Lebih ringan & responsif** — gambar kecil (lebar 480 px) untuk daftar; layar yang diperbesar memakai gambar
+  1280 px dan diperbarui ±2× per detik (pembaruan kartu lain dijeda selama layar besar dibuka).
+- **Keterangan "sedang apa"** — di bawah tiap layar tampil aplikasi + judul jendela yang sedang aktif
+  (mis. *Google Chrome — Lagu Viral - YouTube*) dan tanda **diam N mnt** bila tidak ada sentuhan keyboard/mouse
+  ≥ 2 menit. Di atas daftar ada ringkasan jumlah layar yang ditandai dan yang diam ≥ 5 menit.
+- **Penanda** — kartu diberi bingkai merah bila aplikasi/judul jendela cocok dengan **aturan di menu Aplikasi** atau
+  mengandung salah satu **kata penanda** (diatur di bagian *Penanda layar* di bawah halaman, mis.
+  `youtube, tiktok, game`). Penanda hanya tampilan; tidak menutup aplikasi.
+
+Agen v12–v13 tetap bisa menampilkan layar, tanpa keterangan aplikasi/diam.
+
 ### Kinerja server (menu Server)
 
 Kartu tiap VM menampilkan **CPU, RAM, disk /, beban (load) dan kecepatan jaringan**, diperbarui tiap menit oleh
