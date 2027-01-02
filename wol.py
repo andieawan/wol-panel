@@ -2810,7 +2810,12 @@ background:var(--ok-soft);color:var(--fg);border:1px solid color-mix(in srgb,var
 .subtabs{margin-bottom:20px}.sec-head h2{white-space:nowrap}
 .tabs a{flex:1;text-align:center;padding:8px 12px;border-radius:8px;text-decoration:none;color:var(--mut);font-weight:600;font-size:14px;white-space:nowrap}
 .tabs a[aria-current=page]{background:var(--card);color:var(--fg);box-shadow:var(--shadow),inset 0 0 0 1px var(--line)}
-@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}.subtabs{grid-template-columns:repeat(auto-fit,minmax(90px,1fr))}.subtabs a:last-child:nth-child(odd){grid-column:auto}}
+@media (max-width:560px){.tabs{display:grid;grid-template-columns:1fr 1fr;overflow:visible}.tabs a,.htabs a{justify-content:center}.tabs a:last-child:nth-child(odd){grid-column:1/-1}.subtabs{grid-template-columns:repeat(auto-fit,minmax(90px,1fr))}.subtabs a:last-child:nth-child(odd){grid-column:auto}
+.htabs{grid-template-columns:repeat(var(--hcols,2),minmax(0,1fr))}.htabs a:last-child:nth-child(odd){grid-column:auto}
+.htabs a{flex-direction:column;gap:3px;padding:8px 4px;text-align:center;line-height:1.2;white-space:normal;min-height:56px}
+.wbar{display:grid;grid-template-columns:1fr 1fr;gap:8px}.wbar>form .btn{width:100%;justify-content:center}
+.wbar>*{margin:0!important}.wbar>.agt{grid-column:1/-1;order:4}.wbar>.mut{grid-column:1/-1;order:3;text-align:center;margin-top:-2px!important}
+.wbar>.off{order:2}.wbar>form:only-of-type{grid-column:1/-1}.wbar.card{display:flex}}
 
 /* forms */
 label{display:block;font-size:13px;font-weight:600;color:var(--fg);margin-bottom:14px}
@@ -3413,7 +3418,8 @@ def home_page(user, csrf, q):
                       for gid, label, n, _ in tabs)
         secs = "".join(f'<section class="hgrp" id="{gid}" data-label="{E(label)}"{"" if i == 0 else " hidden"}>{content}</section>'
                        for i, (gid, label, n, content) in enumerate(tabs))
-        groups_html = (f'<nav class="tabs htabs" aria-label="Kategori"{f" data-focus={chr(34)}{focus}{chr(34)}" if focus in [t[0] for t in tabs] else ""}>{nav}</nav>{secs}')
+        cols = len(tabs) if len(tabs) <= 3 else 2 if len(tabs) == 4 else 3  # kolom tab di HP
+        groups_html = (f'<nav class="tabs htabs" style="--hcols:{cols}" aria-label="Kategori"{f" data-focus={chr(34)}{focus}{chr(34)}" if focus in [t[0] for t in tabs] else ""}>{nav}</nav>{secs}')
     elif tabs:
         gid, label, n, content = tabs[0]
         groups_html = f'<div class="sec-head"><h2>{E(label)}</h2></div><section class="hgrp" id="{gid}">{content}</section>'
