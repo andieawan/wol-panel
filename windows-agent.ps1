@@ -28,7 +28,7 @@ $PanelIp = '__PANEL_IP__'
 $PanelPort = __PANEL_PORT__
 $Log     = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.log'
 $Seen    = @{}
-$AgentVersion = 12
+$AgentVersion = 13
 $script:LastBeat = [datetime]::MinValue
 $AgentFile = Join-Path (Join-Path $env:ProgramData 'WOLPanelAgent') 'agent.ps1'
 $script:By = ''
@@ -218,13 +218,19 @@ function Get-Apps {
 # Layar hanya bisa diambil dari sesi pengguna, bukan dari agen (SYSTEM). Tugas terjadwal "WOL Panel Layar" menjalankan
 # layar.ps1 di sesi tiap pengguna yang login; skrip itu hanya memotret bila panel memintanya (file 'minta' baru disentuh).
 $ScrDir = Join-Path $env:ProgramData 'WOLPanelLayar'
-$ScrVer = '1'
+$ScrVer = '2'
 
 function Install-ScreenHelper {
     if (-not (Test-Path -LiteralPath $ScrDir)) { New-Item -ItemType Directory -Path $ScrDir -Force | Out-Null }
     $script = Join-Path $ScrDir 'layar.ps1'
+    $vbs = Join-Path $ScrDir 'jalan.vbs'
     $cur = if (Test-Path -LiteralPath $script) { Get-Content -LiteralPath $script -TotalCount 1 } else { '' }
-    if ($cur -ne "# layar v$ScrVer") {
+    $fresh = $cur -ne "# layar v$ScrVer"
+    if ($fresh) {
+        # Windows 11 membuka powershell.exe di Windows Terminal yang mengabaikan -WindowStyle Hidden (jendela terlihat).
+        # wscript tidak punya jendela konsol; Run ..., 0 menjalankan PowerShell benar-benar tersembunyi.
+        $cmdline = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File ""' + $script + '""'
+        Set-Content -LiteralPath $vbs -Encoding Unicode -Value ('CreateObject("WScript.Shell").Run "' + $cmdline + '", 0, False')
         Set-Content -LiteralPath $script -Encoding UTF8 -Value @(
             "# layar v$ScrVer",
             '$m = New-Object Threading.Mutex($false, "Local\WOLPanelLayar"); if (-not $m.WaitOne(0)) { exit }',
@@ -254,8 +260,12 @@ function Install-ScreenHelper {
             '}')
     }
     $task = Get-ScheduledTask -TaskName 'WOL Panel Layar' -ErrorAction SilentlyContinue
-    if (-not $task) {
-        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
+    if ($fresh) {  # versi lama berjalan di jendela yang terlihat: hentikan, tugas didaftarkan ulang lewat wscript
+        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*WOLPanelLayar*layar.ps1*' } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force } catch {} }
+    }
+    if (-not $task -or $fresh) {
+        $act = New-ScheduledTaskAction -Execute "$env:SystemRoot\System32\wscript.exe" -Argument "`"$vbs`""
         $prn = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
         Register-ScheduledTask -TaskName 'WOL Panel Layar' -Action $act -Principal $prn -Settings $set -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
